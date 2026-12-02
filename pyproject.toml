@@ -1,0 +1,41 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "forenbot"
+version = "0.1.0"
+description = "Evidence-backed lab investigation controller for SIFT and Forenotes"
+requires-python = ">=3.11"
+dependencies = [
+  "httpx>=0.28,<1",
+  "jsonschema>=4.23,<5",
+  "paramiko>=3.5,<5",
+  "pydantic-settings>=2.7,<3",
+  "rich>=13.9,<15",
+  "typer>=0.15,<1",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3,<10", "ruff>=0.9,<1", "pyzipper>=0.3.6,<1"]
+
+[project.scripts]
+forenbot = "forenbot.cli:app"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["browser: real agent-browser integration", "sandbox: real OS sandbox integration"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.hatch.build]
+include = ["src/forenbot", "README.md", "docs", "examples", ".env.example"]
+exclude = ["*.zip", ".env", ".forenbot", "browser-state", "artifacts"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/forenbot"]

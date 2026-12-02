@@ -1,0 +1,16 @@
+{
+  "title": "Example Windows forensic lab",
+  "description": "Paste the complete lab scenario and any supplied context here.",
+  "questions": [
+    {
+      "id": "q1",
+      "prompt": "Which driver was installed by the suspicious service?",
+      "format": "filename.sys"
+    },
+    {
+      "id": "q2",
+      "prompt": "When was the service installed?",
+      "format": "YYYY-MM-DD HH:MM:SS UTC"
+    }
+  ]
+}
