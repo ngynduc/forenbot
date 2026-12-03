@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     max_expansion_ratio: int = Field(default=1000, gt=0)
     max_output_bytes: int = Field(default=100 * 1024**2, gt=0)
     excerpt_chars: int = Field(default=12000, ge=100, le=50000)
+    context_chars: int = Field(default=300000, ge=50000)
+    keep_messages: int = Field(default=10, ge=0)
+    focus_turns: int = Field(default=25, gt=0)
+    focus_journals: int = Field(default=3, gt=0)
 
     @field_validator("sift_root", "sift_python")
     @classmethod

@@ -1,11 +1,12 @@
 import hashlib
 import json
+import re
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, ValidationError, model_validator
 
-from forenbot.casebook import read_page, sync_follow_up
+from forenbot.casebook import existing_entity, read_page, sync_follow_up
 from forenbot.errors import Checkpoint, ToolError
 from forenbot.remote.archive import sha256
 from forenbot.store import now
@@ -41,12 +42,31 @@ class SearchOutput(Arguments):
     limit: int = Field(default=50, ge=1, le=100)
 
 
-class Citation(Arguments):
+def clip(limit: int):
+    # Overlong free text is truncated instead of failing the whole tool call.
+    return BeforeValidator(lambda value: value[:limit] if isinstance(value, str) else value)
+
+
+class Citation(BaseModel):
+    # Extra keys (e.g. artifact_sha256, which the controller fills in) are ignored, not rejected.
+    model_config = ConfigDict(extra="ignore")
     artifact_path: str = Field(min_length=1)
-    record_or_offset: str = Field(min_length=1)
+    record_or_offset: str = Field(default="see excerpt", min_length=1)
     command_id: str
-    excerpt: str = Field(min_length=8, max_length=4000)
+    excerpt: str | None = Field(default=None, min_length=8, max_length=4000)
+    line: int | None = Field(
+        default=None,
+        ge=1,
+        description="Output line number from search_output; the controller copies that line "
+        "as the excerpt. Use instead of excerpt to avoid retyping.",
+    )
     stream: str = Field(default="stdout", pattern="^(stdout|stderr)$")
+
+    @model_validator(mode="after")
+    def excerpt_or_line(self):
+        if self.excerpt is None and self.line is None:
+            raise ValueError("Provide excerpt or line")
+        return self
 
 
 class EntityRef(Arguments):
@@ -75,9 +95,11 @@ class ReadForenotes(Arguments):
 class Journal(Arguments):
     follow_up: bool = False
     question_id: str
-    source_checked: str = Field(min_length=1, max_length=500)
-    result_or_gap: str = Field(min_length=1, max_length=1000)
-    next_step: str = Field(min_length=1, max_length=500)
+    source_checked: Annotated[str, clip(500)] = Field(min_length=1, max_length=500)
+    result_or_gap: Annotated[str, clip(1000)] = Field(min_length=1, max_length=1000)
+    next_step: Annotated[str, clip(500)] = Field(min_length=1, max_length=500)
+    # Other questions waiting on the same gap; skipped with this one when its focus ends.
+    blocks: list[str] = Field(default_factory=list, max_length=50)
 
 
 class Observation(Arguments):
@@ -182,6 +204,30 @@ def contains_excerpt(path: Path, text: str) -> bool:
     return False
 
 
+NORMALIZED_MATCH_BYTES = 32 * 1024**2
+
+
+def resolve_excerpt(path: Path, excerpt: str | None, line: int | None) -> str | None:
+    """Return the literal output text a citation refers to, or None when absent."""
+    if line is not None:
+        with path.open(errors="replace") as handle:
+            for number, text in enumerate(handle, 1):
+                if number == line:
+                    text = text.rstrip("\r\n")[:4000]
+                    return text if len(text) >= 8 else None
+        return None
+    assert excerpt is not None
+    if contains_excerpt(path, excerpt):
+        return excerpt
+    tokens = excerpt.split()
+    # shortcut: whitespace-tolerant match loads the output in memory; skipped above 32 MiB.
+    if not tokens or path.stat().st_size > NORMALIZED_MATCH_BYTES:
+        return None
+    pattern = r"\s+".join(re.escape(token) for token in tokens)
+    match = re.search(pattern, path.read_text(errors="replace"))
+    return match.group(0) if match else None
+
+
 class Actions:
     def __init__(self, controller):
         self.c = controller
@@ -204,6 +250,8 @@ class Actions:
     def journal(self, args: Journal) -> dict:
         if args.question_id not in self.c.questions:
             raise ToolError("Unknown question ID")
+        if unknown := set(args.blocks) - set(self.c.questions):
+            raise ToolError(f"Unknown question ID in blocks: {sorted(unknown)}")
         if (
             args.follow_up
             and self.c.forenotes_enabled
@@ -303,21 +351,24 @@ class Actions:
                     "Unknown command ID; copy the exact command_id returned by analyze/python. "
                     "Recent command IDs: " + ", ".join(recent)
                 ) from exc
-            if command["data"]["status"] != "completed" or command["data"].get("exit_code") != 0:
-                raise ToolError("Citations require a completed successful analysis command")
+            # A non-zero exit (grep without match, broken pipe) still leaves verifiable output.
+            if command["data"]["status"] != "completed":
+                raise ToolError("Citations require a completed analysis command")
             output = self.store.run_dir(self.run_id) / command["data"][citation.stream]
             digest = sha256(output)
             if digest != command["data"][citation.stream + "_sha256"]:
                 raise Checkpoint("Archived command output changed; provenance verification failed")
-            if not contains_excerpt(output, citation.excerpt):
+            excerpt = resolve_excerpt(output, citation.excerpt, citation.line)
+            if excerpt is None:
                 raise ToolError(
                     "Cited excerpt is not present in the recorded command output; call "
-                    "search_output with this exact command_id and copy a contiguous literal "
-                    "substring without adding or reformatting text"
+                    "search_output with this exact command_id and cite its line number "
+                    "(line) or copy a contiguous literal substring without elisions"
                 )
             citations.append(
                 {
-                    **citation.model_dump(),
+                    **citation.model_dump(exclude={"line"}),
+                    "excerpt": excerpt,
                     "artifact_path": artifact_path,
                     "artifact_sha256": artifact["sha256"],
                     "output_sha256": digest,
@@ -325,9 +376,6 @@ class Actions:
                     "command_created": command["created"],
                 }
             )
-        for entity in args.entities:
-            if not any(entity.value in cite["excerpt"] for cite in citations):
-                raise ToolError("Entity value must appear verbatim in a cited excerpt")
         endpoints = {(entity.kind, entity.value) for entity in args.entities}
         if len(endpoints) != len(args.entities):
             raise ToolError("Specify each entity only once")
@@ -343,12 +391,23 @@ class Actions:
                 (ref.kind, ref.value) not in endpoints for ref in (edge.source, edge.target)
             ):
                 raise ToolError("A relationship requires two distinct entities on this observation")
-            if not (
-                edge.source.value in edge.excerpt
-                and edge.target.value in edge.excerpt
-                and any(edge.excerpt in cite["excerpt"] for cite in citations)
-            ):
-                raise ToolError("Relationship excerpt must cite both endpoint values together")
+        # Unverified entities and edges are dropped, not fatal: rejecting the whole observation
+        # cost a turn per retry (26 of 93 observe calls in run 8db7f497).
+        excerpts = [cite["excerpt"] for cite in citations]
+        entities = [e for e in args.entities if any(e.value in x for x in excerpts)]
+        kept = {(e.kind, e.value) for e in entities}
+        relationships = [
+            edge
+            for edge in args.relationships
+            if {(edge.source.kind, edge.source.value), (edge.target.kind, edge.target.value)}
+            <= kept
+            and edge.source.value in edge.excerpt
+            and edge.target.value in edge.excerpt
+            and any(edge.excerpt in x for x in excerpts)
+        ]
+        dropped = [e.value for e in args.entities if (e.kind, e.value) not in kept]
+        edges_dropped = len(args.relationships) - len(relationships)
+        args = args.model_copy(update={"entities": entities, "relationships": relationships})
         data = {**args.model_dump(), "citations": citations}
         record_id = self.store.add(self.run_id, "observation", data)
         self.c.sync_observation(record_id)
@@ -359,6 +418,8 @@ class Actions:
             "entities_recorded": len(args.entities)
             if self.c.forenotes_enabled and self.c.incident_id
             else 0,
+            **({"entities_dropped_not_in_excerpt": dropped} if dropped else {}),
+            **({"relationships_dropped": edges_dropped} if edges_dropped else {}),
         }
 
     def supported(self, ids: list[str]) -> list[dict]:
@@ -500,6 +561,8 @@ class Actions:
         elif self.c.incident_id:
             payload["incidentId"] = self.c.incident_id
         self.c.mcp.validate(tool, {**payload, "idempotencyKey": "validation"})
+        if args.kind == "entity" and (prior := existing_entity(self.c, payload)):
+            return {"tool": tool, "result": prior, "existing": True}
         key = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
         result = self.c.outbox.write("note:" + key, tool, payload)
         return {"tool": tool, "result": result}

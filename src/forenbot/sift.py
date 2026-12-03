@@ -12,6 +12,9 @@ from forenbot.errors import Checkpoint, ForenbotError
 from forenbot.remote.archive import inspect_archive, sha256
 from forenbot.store import Store, now
 
+# Reported to the agent when present; their absence does not block a run.
+OPTIONAL_FAMILIES = {"reverse_engineering"}
+
 
 class Sift:
     def __init__(self, settings: Settings):
@@ -129,7 +132,11 @@ class Sift:
         checks = ("immutable", "no_new_privs", "network_isolated", "secret_hidden")
         if not all(result.get(key) is True for key in checks):
             raise Checkpoint("SIFT sandbox boundary checks failed; inspect sift-preflight.stdout")
-        missing = [family for family, found in result["tools"].items() if not found]
+        missing = [
+            family
+            for family, found in result["tools"].items()
+            if not found and family not in OPTIONAL_FAMILIES
+        ]
         if missing:
             raise Checkpoint("Missing SIFT artifact parsers: " + ", ".join(missing))
         return result

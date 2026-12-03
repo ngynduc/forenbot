@@ -70,9 +70,34 @@ def incident_entities(c):
         offset += count
 
 
-def sync_entities(c, observation: dict) -> None:
+def existing_entity(c, payload: dict) -> dict | None:
+    """Forenotes rejects a second entity with the same value in one incident; reuse the first."""
+    kind = next(k for k, v in ENTITY_FIELDS.items() if v[0] == payload["entityType"])
+    field = ENTITY_FIELDS[kind][2]
+    value = payload.get(field)
+    if not value:
+        return None
+    for w in c.store.writes(c.run_id):
+        p = w["payload"]
+        if (
+            w["tool"] == "create_entity"
+            and w["status"] == "sent"
+            and p.get("incidentId") == payload["incidentId"]
+            and p.get("entityType") == payload["entityType"]
+            and p.get(field) == value
+        ):
+            return w["result"]
+    if "get_entities" in c.mcp.tools:
+        for identity, row in incident_entities(c):
+            if identity == (kind, value):
+                return row
+    return None
+
+
+def sync_entities(c, observation: dict) -> dict:
+    """Create or reuse the observation's entities and edges; return {(kind, value): id}."""
     if not c.forenotes_enabled or not c.incident_id or not observation.get("entities"):
-        return
+        return {}
     writes = {w["key"]: w for w in c.store.writes(c.run_id)}
     ids = {}
     incident_rows = None
@@ -140,6 +165,34 @@ def sync_entities(c, observation: dict) -> None:
             if link_identity(payload) in known_links:
                 continue
         c.outbox.write(suffix, "link_entities", payload)
+    return ids
+
+
+def finding_link_type(kind: str, value: str, answer: str) -> str:
+    """Role of a cited entity in an answer finding: hosts and accounts by kind; an IOC is
+    the finding's own indicator only when it matches the answer, else context."""
+    if kind == "hostname":
+        return "observed_on"
+    if kind == "username":
+        return "used_account"
+    value, answer = value.casefold(), answer.casefold()
+    return "contains_ioc" if value in answer or answer in value else "references"
+
+
+def link_finding_entities(c, finding_id: str, observations: list[dict], answer: str) -> None:
+    """Forenotes findings carry no entity field; attach cited entities as graph links."""
+    for observation in observations:
+        for (kind, value), entity_id in sync_entities(c, observation).items():
+            payload = {
+                "runId": c.remote_run_id,
+                "incidentId": c.incident_id,
+                "sourceType": "finding",
+                "sourceId": finding_id,
+                "targetType": ENTITY_FIELDS[kind][0],
+                "targetId": entity_id,
+                "linkType": finding_link_type(kind, value, answer),
+            }
+            c.outbox.write("finding-entity:" + digest([payload]), "link_entities", payload)
 
 
 def link_identity(row: dict) -> tuple:

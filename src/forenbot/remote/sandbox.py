@@ -4,6 +4,38 @@ import signal
 import subprocess
 from pathlib import Path
 
+# Analyst tools live outside /home (hidden from the sandbox): entry points in
+# /opt/forenbot/bin, extra Python modules in /opt/forenbot/pylib.
+TOOLS = Path("/opt/forenbot")
+
+
+def tool_env() -> list[str]:
+    env = {
+        "PATH": f"{TOOLS}/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin",
+        # No /etc/passwd in the sandbox; getpass.getuser() (floss/vivisect) reads these first.
+        "USER": "analyst",
+        "LOGNAME": "analyst",
+        # Fewer glibc arenas keep threaded tools (JVM) inside the RLIMIT_AS cap in restrict().
+        "MALLOC_ARENA_MAX": "2",
+    }
+    if (TOOLS / "pylib").is_dir():
+        env["PYTHONPATH"] = str(TOOLS / "pylib")
+    # /usr/bin/java resolves through /etc/alternatives, which is not mounted.
+    java = Path("/usr/bin/java").resolve()
+    if java.is_file() and java.is_relative_to("/usr"):
+        env["JAVA_HOME"] = str(java.parent.parent)
+        env["PATH"] = f"{java.parent}:{env['PATH']}"
+        # Default JVM reservations exceed the 4 GiB address-space limit; measured to fit Ghidra.
+        env["JAVA_TOOL_OPTIONS"] = (
+            "-XX:CompressedClassSpaceSize=256m -XX:ReservedCodeCacheSize=128m "
+            "-XX:MaxMetaspaceSize=512m"
+        )
+        env["GHIDRA_HEADLESS_MAXMEM"] = "1536M"
+    headless = (TOOLS / "bin" / "analyzeHeadless").resolve()
+    if headless.is_file():
+        env["GHIDRA_INSTALL_DIR"] = str(headless.parent.parent)
+    return [arg for name, value in env.items() for arg in ("--setenv", name, value)]
+
 
 def sandbox_argv(evidence: Path, output: Path, previous: Path | None = None) -> list[str]:
     args = [
@@ -18,7 +50,7 @@ def sandbox_argv(evidence: Path, output: Path, previous: Path | None = None) -> 
         "ALL",
         "--clearenv",
     ]
-    for directory in ("/usr", "/bin", "/sbin", "/lib", "/lib64"):
+    for directory in ("/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt"):
         if Path(directory).exists():
             args += ["--ro-bind", directory, directory]
     args += ["--dir", "/etc"]
@@ -41,10 +73,8 @@ def sandbox_argv(evidence: Path, output: Path, previous: Path | None = None) -> 
     ]
     if previous:
         args += ["--ro-bind", str(previous), "/previous"]
+    args += tool_env()
     args += [
-        "--setenv",
-        "PATH",
-        "/usr/local/bin:/usr/bin:/bin:/usr/sbin",
         "--setenv",
         "HOME",
         "/tmp",

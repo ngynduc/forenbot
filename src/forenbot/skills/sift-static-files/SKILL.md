@@ -11,4 +11,5 @@ sections and version records according to the question. Record whether a
 location is a file offset, RVA or VA. For candidate strings use
 `strings -a -t x "$path"` or `strings -el -t x "$path"` with a specific filter.
 Correlate a name or digest with an execution record or filesystem artifact.
-Print the field, value, location and artifact path. Keep the examination static.
+Print the field, value, location and artifact path. Never execute samples
+natively; for packed samples follow sift-malware-unpack.

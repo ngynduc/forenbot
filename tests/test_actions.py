@@ -257,8 +257,11 @@ def test_cited_entity_sync_is_repeatable_and_schema_is_model_scoped(ready):
     command = call(actions, "analyze", {"command": "cat /evidence/events.txt"})
     args = observation_args(command["command_id"])
     args["entities"] = [{"kind": "indicator", "value": "invented.sys"}]
-    with pytest.raises(ToolError, match="verbatim"):
-        call(actions, "observe", args)
+    # An entity missing from the excerpt is dropped; the observation itself still records.
+    result = call(actions, "observe", args)
+    assert result["entities_dropped_not_in_excerpt"] == ["invented.sys"]
+    saved = controller.store.record(controller.run_id, result["observation_id"], "observation")
+    assert saved["data"]["entities"] == []
     args["entities"][0]["value"] = "fixture.sys"
     obs = call(actions, "observe", args)["observation_id"]
     controller.sync_observation(obs)
@@ -267,13 +270,26 @@ def test_cited_entity_sync_is_repeatable_and_schema_is_model_scoped(ready):
     assert len(entities) == 1
     assert entities[0]["value"] == "fixture.sys"
     assert entities[0]["incidentId"] == controller.incident_id
+    # A model-written entity note for the same value reuses the synced entity.
+    note = call(
+        actions,
+        "note",
+        {
+            "kind": "entity",
+            "observation_ids": [obs],
+            "fields": {"entityType": "indicator", "value": "fixture.sys", "status": "confirmed"},
+        },
+    )
+    assert note["existing"] is True
+    assert len([1 for name, _, _ in server.writes.values() if name == "create_entity"]) == 1
     schema = controller.context()["note_schemas"]["create_entity"]
     assert "incidentId" not in schema["properties"]
     assert "entityType" in schema["required"]
 
 
-def test_question_journal_rotates_and_survives_context_rebuild(ready):
+def test_question_focus_sticks_then_advances_and_survives_context_rebuild(ready):
     controller, actions, _ = ready
+    controller.settings.focus_journals = 3
     controller.questions["q2"] = {**controller.questions["q1"], "id": "q2"}
     entry = {
         "question_id": "q1",
@@ -283,6 +299,82 @@ def test_question_journal_rotates_and_survives_context_rebuild(ready):
     }
     with pytest.raises(ToolError, match="Unknown question"):
         call(actions, "journal", {**entry, "question_id": "invalid"})
-    assert call(actions, "journal", entry)["next_question"] == "q2"
+    assert controller.next_question() == "q1"
+    assert call(actions, "journal", entry)["next_question"] == "q1"
     assert controller.context()["question_journal"] == [entry]
-    assert call(actions, "history", {"kind": "journal"})["total"] == 1
+    call(actions, "journal", entry)
+    # Third journal spends the focus budget; q1 is skipped, q2 gets focus.
+    assert call(actions, "journal", entry)["next_question"] == "q2"
+    assert controller.context()["question_journal"] == [
+        {"question_id": "q1", "result_or_gap": "Missing hostname"}
+    ]
+    # q2 exhausted too: the skipped q1 gets a second pass.
+    for _ in range(3):
+        result = call(actions, "journal", {**entry, "question_id": "q2"})
+    assert result["next_question"] == "q1"
+    long = {**entry, "next_step": "x" * 900}
+    assert len(call(actions, "history", {"kind": "journal"})["items"]) == 6
+    call(actions, "journal", long)
+    assert len(controller.latest_journal()["q1"]["data"]["next_step"]) == 500
+
+
+def test_focus_skips_questions_blocked_by_the_same_gap(ready):
+    controller, actions, _ = ready
+    controller.settings.focus_journals = 1
+    for q in ("q2", "q3"):
+        controller.questions[q] = {**controller.questions["q1"], "id": q}
+    entry = {
+        "question_id": "q1",
+        "source_checked": "sample.bin",
+        "result_or_gap": "Payload still packed",
+        "next_step": "Decrypt the loop statically",
+    }
+    with pytest.raises(ToolError, match="Unknown question ID in blocks"):
+        call(actions, "journal", {**entry, "blocks": ["q9"]})
+    assert controller.next_question() == "q1"
+    # q2 waits on the same unpack, so focus jumps to q3.
+    assert call(actions, "journal", {**entry, "blocks": ["q2"]})["next_question"] == "q3"
+
+
+def test_observe_resolves_line_whitespace_and_nonzero_exit(ready):
+    from tests.helpers import EVENT
+
+    controller, actions, _ = ready
+    request = controller.sift._request
+
+    def grep_without_match(*args):
+        request(*args)
+        return 1  # e.g. a trailing grep found nothing; printed output is still citable
+
+    controller.sift._request = grep_without_match
+    command = call(actions, "analyze", {"command": "cat /evidence/events.txt; grep -q x f"})
+    assert controller.store.record(controller.run_id, command["command_id"], "command")[
+        "data"
+    ]["exit_code"] == 1
+    args = observation_args(command["command_id"])
+    citation = args["citations"][0]
+    citation["artifact_sha256"] = "ignored by the controller"
+    citation["excerpt"] = "  ".join(EVENT.split())  # reformatted spacing
+    obs = call(actions, "observe", args)["observation_id"]
+    saved = controller.store.record(controller.run_id, obs, "observation")["data"]
+    assert saved["citations"][0]["excerpt"] in EVENT
+    del citation["excerpt"]
+    citation["line"] = 1
+    obs = call(actions, "observe", args)["observation_id"]
+    saved = controller.store.record(controller.run_id, obs, "observation")["data"]
+    assert saved["citations"][0]["excerpt"] == EVENT.splitlines()[0][:4000]
+    citation["line"] = 9999
+    with pytest.raises(ToolError, match="not present"):
+        call(actions, "observe", args)
+    del citation["line"]
+    with pytest.raises(ToolError, match="excerpt or line"):
+        call(actions, "observe", args)
+
+
+def test_context_is_compact(ready):
+    controller, actions, _ = ready
+    for _ in range(3):
+        support(actions)
+    context = controller.context()
+    assert set(context["observations"][0]) == {"id", "question_id", "title"}
+    assert len(context["commands"]) <= 10

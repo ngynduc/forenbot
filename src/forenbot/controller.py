@@ -8,7 +8,7 @@ from forenbot.browser import Browser
 from forenbot.casebook import memory_summary, sync_entities, sync_follow_up
 from forenbot.config import Settings
 from forenbot.errors import Checkpoint, ForenbotError, ToolError
-from forenbot.findings import sync_answer_findings
+from forenbot.findings import link_confirmed_findings, sync_answer_findings
 from forenbot.lab import LabInfo, answer_export, load_lab_info
 from forenbot.mcp import McpClient, Outbox, TemporaryMcpError
 from forenbot.model import LOCAL_SYSTEM, SYSTEM, WEB_SYSTEM, Model, investigation_skills
@@ -69,12 +69,14 @@ class Controller:
             self.settings.max_seconds - self.previous_elapsed - (time.monotonic() - self.started)
         )
         if remaining <= 1:
+            self.link_confirmed_findings()
             raise Checkpoint("Active investigation time limit reached")
         return max(1, min(int(remaining), self.settings.command_timeout))
 
     def check_limits(self, *, model_turn: bool = False) -> None:
         self.remaining_command_time()
         if model_turn and self.store.run(self.run_id)["turns"] >= self.settings.max_turns:
+            self.link_confirmed_findings()
             raise Checkpoint("Model-turn limit reached")
 
     def bootstrap(self) -> None:
@@ -444,11 +446,54 @@ class Controller:
         return latest
 
     def next_question(self) -> str | None:
-        latest = self.latest_journal()
+        """Keep one question in focus until answered or its budget is spent, then advance in
+        lab order. Round-robin on every journal made the agent hop questions each turn."""
+        order = list(self.questions)
         open_ids = [
-            q["id"] for q in self.questions.values() if q["status"] not in {"accepted", "proposed"}
+            q for q in order if self.questions[q]["status"] not in {"accepted", "proposed"}
         ]
-        return min(open_ids, key=lambda q: latest.get(q, {}).get("created", ""), default=None)
+        if not open_ids:
+            return None
+        run = self.store.run(self.run_id)
+        data = run["data"]
+        focus = data.get("focus") or {}
+        current = focus.get("question")
+        if current in open_ids:
+            journals = sum(
+                entry["data"]["question_id"] == current and entry["created"] > focus["started"]
+                for entry in self.store.records(self.run_id, "journal")
+            )
+            if (
+                journals < self.settings.focus_journals
+                and run["turns"] - focus["turn"] < self.settings.focus_turns
+            ):
+                return current
+        skipped = data.get("skipped", [])
+        if current in open_ids and current not in skipped:
+            skipped = [*skipped, current]
+        # Fresh questions first, in lab order after the current one; skipped ones get a second pass.
+        start = order.index(current) + 1 if current in order else 0
+        rotated = order[start:] + order[:start]
+        # Questions a skipped one says share its gap would only redo the same blocked work.
+        latest = self.latest_journal()
+        waiting = {q for s in skipped if s in latest for q in latest[s]["data"].get("blocks", [])}
+        fresh = [q for q in rotated if q in open_ids and q not in skipped and q not in waiting]
+        chosen = fresh[0] if fresh else min(
+            open_ids, key=lambda q: skipped.index(q) if q in skipped else -1
+        )
+        if not fresh:
+            skipped = [q for q in skipped if q != chosen] + [chosen]
+        data["focus"] = {"question": chosen, "started": now(), "turn": run["turns"]}
+        data["skipped"] = skipped
+        self.store.update_run(self.run_id, data=data)
+        return chosen
+
+    def link_confirmed_findings(self) -> None:
+        # Best effort: a Forenotes hiccup must not block completion or the turn-limit checkpoint.
+        try:
+            link_confirmed_findings(self)
+        except (ForenbotError, TemporaryMcpError) as exc:
+            self.detail("Linking confirmed findings skipped", {"error": str(exc)})
 
     def complete_if_ready(self) -> bool:
         if self.local_mode:
@@ -461,6 +506,7 @@ class Controller:
             self.store.artifact(self.run_id, "answers.json", json.dumps(exported, indent=2))
             if self.forenotes_enabled:
                 assert self.outbox is not None
+                self.link_confirmed_findings()
                 self.outbox.flush()
                 if self.store.pending(self.run_id):
                     raise Checkpoint("Pending notes must synchronize before completion")
@@ -495,6 +541,7 @@ class Controller:
                 supported.add(candidate["data"]["question_id"])
         if supported != self.questions.keys():
             return False
+        self.link_confirmed_findings()
         self.outbox.flush()
         if self.store.pending(self.run_id):
             raise Checkpoint("Pending notes must synchronize before completion")
@@ -535,6 +582,7 @@ class Controller:
                     "create_draft_finding",
                 }
             ][-30:]
+        focus = self.next_question()
         preflight = self.store.records(self.run_id, "preflight")
         parsers = preflight[-1]["data"].get("tools", {}) if preflight else {}
         context = {
@@ -542,20 +590,53 @@ class Controller:
                            if isinstance(found, dict)},
             "forenotes_memory": memory_summary(self),
             "questions": list(self.questions.values()),
-            "suggested_question": self.next_question(),
-            "question_journal": [entry["data"] for entry in self.latest_journal().values()],
+            "suggested_question": focus,
+            # Full journal only for the focus question; one-line gaps for the rest keep the
+            # rebuilt context small enough that it does not trigger another reset.
+            "question_journal": [
+                entry["data"]
+                if question_id == focus
+                else {
+                    "question_id": question_id,
+                    "result_or_gap": entry["data"]["result_or_gap"][:200],
+                }
+                for question_id, entry in self.latest_journal().items()
+            ],
             "evidence_count": len(self.manifest["files"]),
-            "observations": self.store.records(self.run_id, "observation")[-40:],
-            "candidates": self.store.records(self.run_id, "candidate")[-40:],
-            "submissions": self.store.records(self.run_id, "submission")[-40:],
+            "observations": [
+                {
+                    "id": r["id"],
+                    "question_id": r["data"].get("question_id"),
+                    "title": r["data"]["title"],
+                }
+                for r in self.store.records(self.run_id, "observation")[-40:]
+            ],
+            "candidates": [
+                {
+                    "id": r["id"],
+                    "question_id": r["data"]["question_id"],
+                    "answer": r["data"]["answer"],
+                    "observation_ids": r["data"]["observation_ids"],
+                }
+                for r in self.store.records(self.run_id, "candidate")[-40:]
+            ],
+            "submissions": [
+                {
+                    "question_id": r["data"]["question_id"],
+                    "answer": r["data"]["answer"],
+                    "status": r["data"]["status"],
+                }
+                for r in self.store.records(self.run_id, "submission")[-40:]
+            ],
             "commands": [
                 {
                     "id": r["id"],
                     "status": r["data"]["status"],
-                    "command": r["data"]["command"][:1000],
+                    "command": r["data"]["command"][:300],
                 }
-                for r in self.store.records(self.run_id, "command")[-30:]
+                for r in self.store.records(self.run_id, "command")[-10:]
             ],
+            "detail_hint": "Use history (observation/command/journal) for full records.",
             "incident_id": self.incident_id or None,
             "notes": notes,
             "note_schemas": {
@@ -723,7 +804,7 @@ class Controller:
                     }
                 )
                 choice = {"type": "function", "function": {"name": "note"}}
-            elif analysis_without_observation >= 6:
+            elif analysis_without_observation >= 10:
                 schemas = [s for s in schemas if s["function"]["name"] in {"observe", "journal"}]
                 messages.append(
                     {
@@ -856,7 +937,7 @@ class Controller:
                     }
                 )
                 self.checkpoint_elapsed()
-            if len(encode(messages)) > 150000:
+            if len(encode(messages)) > self.settings.context_chars:
                 messages = [
                     messages[0],
                     {
@@ -864,6 +945,7 @@ class Controller:
                         "content": "Continue from durable UNTRUSTED state:\n"
                         + encode(self.context()),
                     },
+                    *recent_messages(messages[2:], self.settings.keep_messages),
                 ]
 
     def run(self) -> str:
@@ -890,3 +972,11 @@ class Controller:
             self.checkpoint_elapsed()
             self.close()
         return self.store.run(self.run_id)["status"]
+
+
+def recent_messages(messages: list[dict], count: int) -> list[dict]:
+    """Last ``count`` messages, starting at an assistant turn so no tool result is orphaned."""
+    tail = messages[-count:] if count else []
+    while tail and tail[0]["role"] != "assistant":
+        tail = tail[1:]
+    return tail

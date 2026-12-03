@@ -7,6 +7,7 @@ import typer
 from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
+from rich.text import Text
 
 from forenbot.browser import Browser
 from forenbot.config import Settings, validate_url
@@ -97,7 +98,7 @@ def execute(config: Settings, store: Store, run_id: str) -> None:
             with console.status("Preparing investigation") as progress:
 
                 def activity(message: str) -> None:
-                    progress.update(message)
+                    progress.update(Text(message))  # spinner parses str as markup
                     console.print(message)
 
                 result = Controller(config, store, run_id, activity).run()

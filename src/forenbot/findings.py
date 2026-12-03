@@ -1,5 +1,7 @@
 import re
 
+from forenbot.casebook import link_finding_entities
+
 
 def mentions(title: str, value: str) -> bool:
     return bool(re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", title, re.I))
@@ -62,3 +64,40 @@ def sync_answer_findings(controller) -> None:
                 },
             )
         store.replace(run_id, row["id"], {**data, "finding_id": result["id"]})
+
+
+def link_confirmed_findings(controller) -> None:
+    """At run end, link cited entities only to findings the operator confirmed in Forenotes.
+    Must run before complete_investigation_run: link_entities needs an active run."""
+    # remote_run_id is empty until bootstrap starts the Forenotes run.
+    if not (controller.forenotes_enabled and controller.incident_id and controller.remote_run_id):
+        return
+    if not {"get_findings", "link_entities"} <= set(controller.mcp.tools):
+        return
+    store, run_id = controller.store, controller.run_id
+    case_id = store.run(run_id)["data"].get("resolved_case_id")
+    confirmed, offset = set(), 0
+    while True:
+        rows = controller.mcp.call(
+            "get_findings",
+            {
+                "caseId": case_id,
+                "incidentId": controller.incident_id,
+                "runId": controller.remote_run_id,
+                "limit": 100,
+                "offset": offset,
+            },
+        ).get("items", [])
+        confirmed |= {row["id"] for row in rows if row.get("status") == "confirmed"}
+        if len(rows) < 100:
+            break
+        offset += len(rows)
+    for row in store.records(run_id, "submission"):
+        data = row["data"]
+        if data.get("finding_id") not in confirmed:
+            continue
+        candidate = store.record(run_id, data["candidate_id"], "candidate")["data"]
+        cited = [
+            store.record(run_id, oid, "observation")["data"] for oid in candidate["observation_ids"]
+        ]
+        link_finding_entities(controller, data["finding_id"], cited, data["answer"])

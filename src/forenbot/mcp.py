@@ -121,7 +121,8 @@ class McpClient:
             if error.get("status") in {429, 500, 502, 503, 504} or error.get("code") == "internal":
                 raise TemporaryMcpError("Forenotes write temporarily failed")
             raise Checkpoint(
-                "Forenotes rejected a tool call; check permissions, schema, and provenance"
+                f"Forenotes rejected {name}: {json.dumps(error)[:500]}; "
+                "check permissions, schema, and provenance"
             )
         if structured is None:
             try:

@@ -20,6 +20,10 @@ families = {
     "shortcuts": (["lnkinfo"], ["LnkParse3", "pylnk"]),
     "filesystem": (["fls", "istat"], []),
     "static_binary": (["file", "strings", "objdump", "sha256sum"], ["pefile"]),
+    "reverse_engineering": (
+        ["speakeasy", "floss", "capa", "rizin", "r2", "analyzeHeadless"],
+        ["speakeasy", "unicorn", "capstone", "lief", "pyghidra", "r2pipe"],
+    ),
 }
 available = {}
 for family, (commands, modules) in families.items():

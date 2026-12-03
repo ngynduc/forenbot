@@ -105,15 +105,13 @@ def test_existing_incident_graph_is_reused(case, monkeypatch):
     )
 
 
-def test_invalid_edge_is_rejected_before_writes(case, monkeypatch):
+def test_unsupported_edge_is_dropped_without_link_write(case, monkeypatch):
     c, actions, server = case
     args = logon(actions, monkeypatch)
     args["relationships"][0]["excerpt"] = "No event connecting WS01 to analyst"
-    before = len(server.writes)
-    with pytest.raises(ToolError, match="excerpt"):
-        actions.dispatch("observe", json.dumps(args))
-    assert len(server.writes) == before
-    assert not c.store.records(c.run_id, "observation")
+    result = actions.dispatch("observe", json.dumps(args))
+    assert result["relationships_dropped"] == 1
+    assert not any(name == "link_entities" for name, _, _ in server.writes.values())
 
 
 def test_journal_follow_up_and_scoped_reads(case):

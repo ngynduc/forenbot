@@ -240,14 +240,14 @@ def test_analysis_budget_forces_observation(config, store, run_id):
         def complete(self, messages, tools, choice="auto"):
             self.choices.append(choice)
             self.calls += 1
-            if self.calls <= 6:
+            if self.calls <= 10:
                 name = "analyze"
                 args = {"command": "cat /evidence/events.txt"}
-            elif self.calls == 7:
+            elif self.calls == 11:
                 command = store.records(run_id, "command")[-1]
                 name = "observe"
                 args = observation_args(command["id"])
-            elif self.calls == 8:
+            elif self.calls == 12:
                 observation = store.records(run_id, "observation")[-1]
                 name = "note"
                 args = {
@@ -277,8 +277,9 @@ def test_analysis_budget_forces_observation(config, store, run_id):
     controller.model = model
     with pytest.raises(Checkpoint, match="budget test complete"):
         controller.loop()
-    assert model.choices[6] == "required"
-    assert model.choices[7] == {"type": "function", "function": {"name": "note"}}
+    assert model.choices[9] == "auto"
+    assert model.choices[10] == "required"
+    assert model.choices[11] == {"type": "function", "function": {"name": "note"}}
     assert len(store.records(run_id, "observation")) == 1
     controller.close()
 
@@ -415,3 +416,80 @@ def test_resume_finds_one_draft_per_answer_with_shared_evidence(config, store, r
     assert drafts[-1]["observationIds"] == drafts[0]["observationIds"]
     assert len({s["data"]["finding_id"] for s in store.records(run_id, "submission")}) == 2
     controller.close()
+
+
+def test_only_confirmed_findings_get_entity_links(config, store, run_id):
+    from forenbot.findings import link_confirmed_findings, sync_answer_findings
+
+    controller, server = make_controller(config, store, run_id)
+    controller.bootstrap()
+    controller.incident_id = "fixture-incident"
+    actions = Actions(controller)
+    command = actions.dispatch("analyze", json.dumps({"command": "cat /evidence/events.txt"}))
+    args = observation_args(command["command_id"])
+    args["entities"] = [{"kind": "indicator", "value": "fixture.sys"}]
+    obs = actions.dispatch("observe", json.dumps(args))["observation_id"]
+    cid = actions.dispatch(
+        "candidate",
+        json.dumps(
+            {
+                "question_id": "q1",
+                "observation_ids": [obs],
+                "answer": "fixture.sys",
+                "reasoning": "Driver recorded in event",
+            }
+        ),
+    )["candidate_id"]
+    store.add(
+        run_id,
+        "submission",
+        {"question_id": "q1", "candidate_id": cid, "answer": "fixture.sys", "status": "proposed"},
+    )
+    sync_answer_findings(controller)
+    finding = store.records(run_id, "submission")[-1]["data"]["finding_id"]
+
+    def finding_links():
+        return [
+            a
+            for name, a, _ in server.writes.values()
+            if name == "link_entities" and a["sourceType"] == "finding"
+        ]
+
+    # A draft gets no links, even at run end.
+    link_confirmed_findings(controller)
+    assert finding_links() == []
+    # Operator confirms in Forenotes; the end-of-run pass links once, repeatably.
+    next(r for n, _, r in server.writes.values() if r["id"] == finding)["status"] = "confirmed"
+    link_confirmed_findings(controller)
+    link_confirmed_findings(controller)
+    links = finding_links()
+    assert len(links) == 1
+    assert (links[0]["sourceId"], links[0]["targetType"]) == (finding, "indicator")
+    assert links[0]["linkType"] == "contains_ioc"
+    controller.close()
+
+
+def test_finding_link_type_by_entity_role():
+    from forenbot.casebook import finding_link_type
+
+    assert finding_link_type("hostname", "WS01", "x") == "observed_on"
+    assert finding_link_type("username", "jmartin", "x") == "used_account"
+    assert finding_link_type("indicator", "16.16.200.35", "16.16.200.35") == "contains_ioc"
+    assert finding_link_type("indicator", "update.js", "update.js (MintLoader)") == "contains_ioc"
+    assert finding_link_type("indicator", "C:\\T\\K4MYLE3I.DLL", "k4myle3i.dll") == "contains_ioc"
+    assert finding_link_type("indicator", "node.exe", "k4myle3i.dll") == "references"
+
+
+def test_recent_messages_never_start_with_orphan_tool_result():
+    from forenbot.controller import recent_messages
+
+    messages = [
+        {"role": "assistant", "tool_calls": [{"id": "a"}]},
+        {"role": "tool", "tool_call_id": "a"},
+        {"role": "tool", "tool_call_id": "a"},
+        {"role": "assistant", "tool_calls": [{"id": "b"}]},
+        {"role": "tool", "tool_call_id": "b"},
+    ]
+    assert recent_messages(messages, 4) == messages[3:]
+    assert recent_messages(messages, 5) == messages
+    assert recent_messages(messages, 0) == []
