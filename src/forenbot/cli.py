@@ -18,6 +18,7 @@ from forenbot.mcp import McpClient, TemporaryMcpError
 from forenbot.model import Model
 from forenbot.sift import Sift
 from forenbot.store import Store, encode
+from forenbot.timeline import apply_plan, build_plan
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -318,6 +319,48 @@ def answers(
     except ForenbotError as exc:
         fail(exc)
     finally:
+        store.close()
+
+
+@app.command("sync-timeline")
+def sync_timeline(
+    run_id: str,
+    apply: Annotated[bool, typer.Option(help="Write the reviewed plan to Forenotes")] = False,
+):
+    """Set evidence times and references on timeline events of confirmed findings."""
+    config = settings()
+    store = Store(config.data_dir)
+    mcp = None
+    try:
+        config.validate_solve_required()
+        path = store.run_dir(run_id) / "timeline-plan.json"
+        previous = json.loads(path.read_text()) if path.exists() else []
+        if apply and not previous:
+            raise ForenbotError("Run without --apply first and review the plan")
+        mcp = McpClient(config.forenotes_url, config.forenotes_token.get_secret_value())
+        mcp.discover()
+        with store.lock():
+            if apply:
+                count = apply_plan(store, run_id, mcp, previous)
+                console.print(f"Updated {count} timeline event(s).")
+                return
+            plan = build_plan(store, run_id, mcp, previous)
+            store.artifact(run_id, path.name, json.dumps(plan, indent=2))
+        table = Table("Question", "Current time", "New time", "Time taken from")
+        for entry in plan:
+            table.add_row(
+                entry["question"],
+                str(entry["currentTime"]),
+                entry["eventTime"] or "(none: time unchanged)",
+                entry["timeFrom"],
+            )
+        console.print(table)
+        console.print(f"Review or edit eventTime in {path}, then add --apply.")
+    except (ForenbotError, TemporaryMcpError, ValueError) as exc:
+        fail(exc)
+    finally:
+        if mcp:
+            mcp.close()
         store.close()
 
 

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import re
+from importlib.resources import files
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -10,6 +11,7 @@ from forenbot.casebook import existing_entity, read_page, sync_follow_up
 from forenbot.errors import Checkpoint, ToolError
 from forenbot.remote.archive import sha256
 from forenbot.store import now
+from forenbot.timeline import utc
 
 
 class Arguments(BaseModel):
@@ -24,6 +26,18 @@ class Inventory(Arguments):
 
 class Analyze(Arguments):
     command: str = Field(min_length=1, max_length=20000)
+
+
+class Decompile(Arguments):
+    path: str = Field(pattern="^/(evidence|work|previous)/", max_length=2000)
+    targets: list[str] = Field(
+        default_factory=list,
+        max_length=10,
+        description="Function address (0x...), function or import name, or string text; "
+        "imports and strings decompile the functions that reference them. "
+        "Empty lists imports and functions. For code reported outside any function, "
+        "pass its start address.",
+    )
 
 
 class History(Inventory):
@@ -110,6 +124,12 @@ class Observation(Arguments):
     title: str = Field(min_length=1, max_length=300)
     description: str = Field(min_length=1, max_length=10000)
     uncertainty: str = Field(min_length=1, max_length=2000)
+    event_time: str | None = Field(
+        default=None,
+        max_length=40,
+        description="When the observed event happened (ISO 8601, UTC unless offset given), "
+        "copied from a cited excerpt. Omit for static facts and file compile times.",
+    )
     citations: list[Citation] = Field(min_length=1, max_length=10)
 
 
@@ -117,6 +137,12 @@ class Candidate(Arguments):
     question_id: str
     answer: str = Field(min_length=1, max_length=1000)
     reasoning: str = Field(min_length=1, max_length=5000)
+    severity: Literal["critical", "high", "medium", "low"] | None = Field(
+        default=None, description="Incident severity of this finding."
+    )
+    confidence: Literal["high", "medium", "low"] | None = Field(
+        default=None, description="Confidence that the evidence supports the answer."
+    )
     observation_ids: list[str] = Field(min_length=1, max_length=20)
 
 
@@ -146,6 +172,11 @@ DEFINITIONS = {
         "Search saved commands, observations, candidates, submissions or MCP notes.",
     ),
     "analyze": (Analyze, "Run a static-analysis shell command in the SIFT sandbox."),
+    "decompile": (
+        Decompile,
+        "Ghidra decompiler for a native binary (PE, ELF, Mach-O, dumped image). Use for any "
+        "question about what code does. Analysis is cached per sample.",
+    ),
     "python": (Python, "Run your generated static-analysis Python script in the SIFT sandbox."),
     "search_output": (
         SearchOutput,
@@ -280,6 +311,16 @@ class Actions:
             self.store, self.run_id, command=args.command, timeout=self.c.remaining_command_time()
         )
 
+    def decompile(self, args: Decompile) -> dict:
+        script = files("forenbot").joinpath("ghidra_decompile.py").read_text()
+        header = f"SAMPLE = {args.path!r}\nTARGETS = {args.targets!r}\n"
+        return self.c.sift.execute(
+            self.store,
+            self.run_id,
+            script=header + script,
+            timeout=self.c.remaining_command_time(),
+        )
+
     def history(self, args: History) -> dict:
         records = (
             self.store.writes(self.run_id)
@@ -407,7 +448,14 @@ class Actions:
         ]
         dropped = [e.value for e in args.entities if (e.kind, e.value) not in kept]
         edges_dropped = len(args.relationships) - len(relationships)
-        args = args.model_copy(update={"entities": entities, "relationships": relationships})
+        # Same rule as entities: an event time must be readable in a cited excerpt.
+        stamp = (args.event_time or "")[:19].replace("T", " ")
+        event_time = args.event_time
+        if not (utc(event_time or "") and any(stamp in x.replace("T", " ") for x in excerpts)):
+            event_time = None
+        args = args.model_copy(
+            update={"entities": entities, "relationships": relationships, "event_time": event_time}
+        )
         data = {**args.model_dump(), "citations": citations}
         record_id = self.store.add(self.run_id, "observation", data)
         self.c.sync_observation(record_id)
@@ -420,6 +468,7 @@ class Actions:
             else 0,
             **({"entities_dropped_not_in_excerpt": dropped} if dropped else {}),
             **({"relationships_dropped": edges_dropped} if edges_dropped else {}),
+            **({"event_time_dropped_not_in_excerpt": True} if stamp and not event_time else {}),
         }
 
     def supported(self, ids: list[str]) -> list[dict]:
@@ -549,7 +598,7 @@ class Actions:
         if args.kind in {"hypothesis", "draft_finding"}:
             payload["observationIds"] = [r["data"]["remote_id"] for r in observations]
         else:
-            support = "\nSupported observations: " + json.dumps(
+            support = "\n\nSupported observations:\n" + json.dumps(
                 [{"localId": r["id"], "forenotesId": r["data"]["remote_id"]} for r in observations]
             )
             field = "notes" if args.kind == "entity" else "description"

@@ -74,7 +74,7 @@ def test_observation_has_complete_provenance_in_forenotes(ready):
     observation = next(args for name, args, result in writes if name == "create_observation")
     assert observation["evidenceIds"]
     for expected in [
-        "events.txt",
+        r"events\\.txt",  # Markdown-escaped inside a JSON string
         "EventID 7045",
         "artifact_sha256",
         "output_sha256",

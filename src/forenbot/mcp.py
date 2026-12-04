@@ -21,6 +21,7 @@ class McpClient:
             "Accept": "application/json, text/event-stream",
         }
         self.tools: dict[str, dict] = {}
+        self.instructions = ""
         self.counter = 0
 
     def close(self) -> None:
@@ -75,6 +76,7 @@ class McpClient:
             },
         )
         self.headers["MCP-Protocol-Version"] = init["protocolVersion"]
+        self.instructions = str(init.get("instructions") or "")[:4000]
         self.rpc("notifications/initialized", {}, notification=True)
         params = {}
         seen = set()

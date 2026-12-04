@@ -1,6 +1,7 @@
 import re
 
 from forenbot.casebook import link_finding_entities
+from forenbot.render import finding_text
 
 
 def mentions(title: str, value: str) -> bool:
@@ -56,11 +57,14 @@ def sync_answer_findings(controller) -> None:
                     "incidentId": controller.incident_id,
                     "observationIds": observation_ids,
                     "title": f"{question_id} — {data['answer']}",
-                    "description": (
-                        controller.questions[question_id]["prompt"]
-                        + f"\nAnswer ({data['status']}): {data['answer']}\n"
-                        + candidate["reasoning"]
+                    "description": finding_text(
+                        question_id,
+                        controller.questions[question_id]["prompt"],
+                        data["status"],
+                        data["answer"],
+                        candidate["reasoning"],
                     ),
+                    **{k: candidate[k] for k in ("severity", "confidence") if candidate.get(k)},
                 },
             )
         store.replace(run_id, row["id"], {**data, "finding_id": result["id"]})

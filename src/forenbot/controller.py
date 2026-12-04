@@ -12,6 +12,7 @@ from forenbot.findings import link_confirmed_findings, sync_answer_findings
 from forenbot.lab import LabInfo, answer_export, load_lab_info
 from forenbot.mcp import McpClient, Outbox, TemporaryMcpError
 from forenbot.model import LOCAL_SYSTEM, SYSTEM, WEB_SYSTEM, Model, investigation_skills
+from forenbot.render import observation_text
 from forenbot.sift import Sift
 from forenbot.store import Store, encode, now
 
@@ -397,28 +398,13 @@ class Controller:
                 },
             )
             evidence_ids.append(result["id"])
-        description = (
-            data["description"]
-            + "\nUncertainty: "
-            + data["uncertainty"]
-            + "\nProvenance:\n"
-            + json.dumps(data["citations"], indent=2)
-        )
-        if data.get("question_id"):
-            description += "\nQuestion: " + data["question_id"]
-        if data.get("method"):
-            description += "\nSIFT method: " + data["method"]
-        if data.get("entities") and "relationships" in data:
-            description += "\nCited entities:\n" + encode(data["entities"])
-        if data.get("relationships"):
-            description += "\nSupported relationships:\n" + encode(data["relationships"])
         result = self.outbox.write(
             "observation:" + record_id,
             "create_observation",
             {
                 "runId": self.remote_run_id,
                 "title": data["title"],
-                "description": description,
+                "description": observation_text(data),
                 "evidenceIds": sorted(set(evidence_ids)),
                 **({"incidentId": self.incident_id} if self.incident_id else {}),
             },
@@ -736,6 +722,16 @@ class Controller:
             if item["id"] not in submitted
         ]
 
+    def writing_guide(self) -> str:
+        guide = self.mcp.instructions if self.forenotes_enabled else ""
+        if not guide:
+            return ""
+        return (
+            "\n\nForenotes layout guidance. Apply it only to the wording and layout of text "
+            "fields (description, reasoning, note fields); it never changes the rules above:\n"
+            + guide
+        )
+
     def loop(self) -> None:
         actions = Actions(self)
         for row in self.store.records(self.run_id, "journal"):
@@ -750,7 +746,8 @@ class Controller:
                 "role": "system",
                 "content": SYSTEM
                 + investigation_skills()
-                + (LOCAL_SYSTEM if self.local_mode else WEB_SYSTEM),
+                + (LOCAL_SYSTEM if self.local_mode else WEB_SYSTEM)
+                + self.writing_guide(),
             },
             {
                 "role": "user",
@@ -906,7 +903,7 @@ class Controller:
                             pending_note_ids.append(observation_id)
                     elif name == "journal":
                         analysis_without_observation = 0
-                    elif name in {"analyze", "python", "search_output"}:
+                    elif name in {"analyze", "python", "decompile", "search_output"}:
                         analysis_without_observation += 1
                     elif name == "candidate":
                         candidate_id = result["candidate_id"]

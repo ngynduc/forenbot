@@ -37,8 +37,8 @@ def test_insecure_endpoint(url):
     "url",
     [
         "http://127.0.0.1:8001/v1",
-        "http://192.168.100.227:20128/v1",
-        "http://100.91.27.91:8000/v1",
+        "http://192.168.0.10:20128/v1",
+        "http://100.64.0.1:8000/v1",
     ],
 )
 def test_private_http_endpoint(url):
