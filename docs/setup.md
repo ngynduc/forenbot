@@ -1,18 +1,10 @@
 # Controller and SIFT setup
 
 Install controller dependencies with `uv sync --extra dev`. The controller and
-SIFT require Linux for locking and sandbox validation. `agent-browser` and
-Chromium are needed only for the optional connected workflow.
+SIFT require Linux for locking and sandbox validation.
 
-If the desktop's runtime directory is unavailable, set
-`FORENBOT_BROWSER_SOCKET_DIR` to a short private writable directory. Browser auth
-and encrypted session storage still use agent-browser's standard user directory.
-On an isolated lab controller where Chromium reports `No usable sandbox`, you
-can explicitly set `FORENBOT_BROWSER_NO_SANDBOX=true`. This disables Chromium's
-own sandbox only; the required SIFT analysis sandbox is always enforced.
-
-For manual-review solving, configure the model endpoint, SIFT SSH connection,
-archive password, and Forenotes endpoint/token. Browser values are unnecessary.
+Configure the model endpoint, SIFT SSH connection,
+archive password, and Forenotes endpoint/token.
 Endpoint URLs must be
 HTTPS, except loopback HTTP for local labs. The model base URL includes the API
 prefix (for example `/v1`); Forenbot appends `/chat/completions`. The model must
@@ -23,7 +15,7 @@ questions into it. Question IDs must be unique. The optional `format` field tell
 the investigator the expected answer form.
 
 ```bash
-uv run forenbot doctor --local
+uv run forenbot doctor
 uv run forenbot solve --lab-info ./lab-info.json \
   --evidence ./BYOVD-Hive0163.zip
 # Use this instead when the ZIP is already on SIFT:
@@ -34,8 +26,7 @@ uv run forenbot answers RUN_ID --json
 uv run forenbot trace RUN_ID --limit 100
 ```
 
-This path never opens CyberDefenders, requests an OTP, or submits an answer. By
-default it starts an investigation in the configured Forenotes case and syncs
+Forenbot never submits answers. By default `solve` starts an investigation in the configured Forenotes case and syncs
 supported records. Pass `--no-forenotes` for an explicitly offline run. It writes
 the review artifact to
 `.forenbot/runs/RUN_ID/answers.json` with reasoning, observations, artifact
@@ -48,9 +39,8 @@ workspace must have space for the archive, extracted evidence, and outputs.
 
 Provision SIFT with Python 3.11+, Bubblewrap supporting `--disable-userns`, and
 unprivileged user namespaces. The worker exposes only `/usr`, `/bin`, `/sbin`,
-`/lib`, `/lib64`, a minimal `/etc`, read-only evidence, and case outputs. Tools
-installed only under a user's home or `/opt` are deliberately unavailable. Put
-approved tools in `/usr/local` or wrap them there before running `doctor`.
+`/lib`, `/lib64`, `/opt`, a minimal `/etc`, read-only evidence, and case outputs.
+Tools installed under a user's home are deliberately unavailable.
 
 The sandbox's `/work` directory persists within one run so derived files can be
 used by later commands; `/previous/<command_id>` exposes prior command outputs
@@ -80,66 +70,59 @@ Optional incident IDs must belong to the selected case. The existing MCP only
 allows findings in draft state. Forenbot writes only through the discovered MCP
 tools and scopes every write to the selected case, incident, and investigation run.
 
-## Optional connected browser adapter
+## SIFT tools
 
-Authentication uses the agent-browser encrypted auth vault and a named session.
-Encrypted checkpoints in `.forenbot/browser-state/` explicitly restore session
-state after restarts. Credentials go to `auth save` via stdin for the password. MFA,
-CAPTCHA, access failures, unknown question layouts, and ambiguous feedback pause
-the run. Resume first reconciles the site's accepted state. An interrupted
-submission without definitive feedback is never automatically repeated.
+Run on the SIFT VM as the SSH account Forenbot uses. The sandbox sees `/usr`,
+`/bin`, `/lib*` and `/opt` read-only, never `/home`, so nothing may live there.
 
-The default DOM adapter uses explicit question containers (`[data-question-id]`
-or `.question-card`) and answer/submit/status controls. Authenticated production
-markup has not been verified. If it differs, create a local JSON file and set
-`FORENBOT_BROWSER_ADAPTER` to its path. Keys are CSS selectors relative to each
-question, except `question`, `login_*`, and `challenge`:
-
-```json
-{
-  "question": "[data-question-id]",
-  "question_id_attribute": "data-question-id",
-  "prompt": ".question-text",
-  "answer": "input[name=answer]",
-  "submit": "button[type=submit]",
-  "feedback": ".feedback",
-  "format": ".answer-format",
-  "accepted": "[data-status=accepted]",
-  "rejected": "[data-status=rejected]",
-  "login_username": "input[type=email]",
-  "login_password": "input[type=password]",
-  "login_submit": "button[type=submit]",
-  "challenge": "iframe[src*='captcha'], input[autocomplete=one-time-code]"
-}
-```
-
-The adapter never accepts model-authored JavaScript or arbitrary navigation.
-Allowlist additional required login/CDN hosts explicitly in configuration.
-No lab archive downloads, walkthrough searches, or guessed answer sweeps occur.
-
-For an MFA checkpoint, load your local configuration and open the same session:
+SIFT already ships most artifact parsers. Install the sandbox and any gaps:
 
 ```bash
-set -a
-source .env
-set +a
-export AGENT_BROWSER_ENCRYPTION_KEY="$FORENBOT_BROWSER_ENCRYPTION_KEY"
-# Set AGENT_BROWSER_SOCKET_DIR to FORENBOT_BROWSER_SOCKET_DIR if configured.
-agent-browser --session forenbot-RUN_ID --session-name forenbot-RUN_ID \
-  --state .forenbot/browser-state/forenbot-RUN_ID.json.enc \
-  --headed open "$FORENBOT_LOGIN_URL"
-# Complete the challenge in the browser, then save and close before resuming.
-agent-browser --session forenbot-RUN_ID state save \
-  .forenbot/browser-state/forenbot-RUN_ID.json
-agent-browser --session forenbot-RUN_ID close
-uv run forenbot resume RUN_ID
+sudo apt install bubblewrap sleuthkit binutils file
+java -version   # Ghidra needs a JDK 21+ under /usr; install one if missing
+```
+
+Reverse engineering tools (optional; needed for the `decompile` tool and binary
+questions). Entry points go in `/opt/forenbot/bin`, extra Python modules in
+`/opt/forenbot/pylib`:
+
+```bash
+sudo mkdir -p /opt/forenbot/bin /opt/forenbot/pylib
+sudo chown -R "$USER": /opt/forenbot
+
+export UV_TOOL_DIR=/opt/forenbot/uv-tools UV_TOOL_BIN_DIR=/opt/forenbot/bin
+for p in speakeasy-emulator flare-floss flare-capa; do
+  uv tool install --python /usr/bin/python3.12 "$p"
+done
+uv pip install --python /usr/bin/python3.12 --target /opt/forenbot/pylib \
+  unicorn capstone lief pyghidra r2pipe
+```
+
+Run `uv` without `sudo`, and keep `--python`: a uv-downloaded Python lives under
+`/home` and breaks inside the sandbox.
+
+Download [Ghidra](https://github.com/NationalSecurityAgency/ghidra/releases) and
+a [rizin](https://github.com/rizinorg/rizin/releases) static build, unpack them
+to `/opt`, then link them (adjust the versions):
+
+```bash
+ln -sf /opt/rizin/bin/rizin /opt/ghidra_12.2_PUBLIC/support/analyzeHeadless /opt/forenbot/bin/
+```
+
+Versions seen working (Ubuntu 24.04): Temurin JDK 25, speakeasy 2.1.0, floss 3.2.0, capa 10.0.0, Ghidra 12.2,
+pyghidra 3.2.0, rizin 0.9.1. Allow 8 GB RAM for Ghidra.
+
+Verify from the controller; the output lists the tools found per family:
+
+```bash
+uv run forenbot doctor
 ```
 
 ## Recovery and local records
 
 `.forenbot/state.sqlite3` is the run journal. `runs/RUN_ID/` stores complete tool
 outputs, generated scripts, model exchanges, the evidence manifest, questions,
-and answer exports. Connected runs also store encrypted browser checkpoints.
+and answer exports.
 Files are private by default. Back up this directory as sensitive case data;
 outputs may contain evidence. Only bounded excerpts reach the model.
 
@@ -150,13 +133,12 @@ edit queued payloads to repair a conflict; correct the cause and resume.
 
 If a command is interrupted, it is marked interrupted and its partial output is
 retained. The remote worker has its own timeout and process-group kill. A live
-remote command is not replayed on resume. A local run completes after every
-question has an evidence-backed proposal. A connected run additionally requires
-accepted answers and an empty Forenotes outbox.
+remote command is not replayed on resume. A run completes after every
+question has an evidence-backed proposal.
 
 With Forenotes enabled and an incident selected, the controller writes one
-answer draft per proposed or accepted question, with its answer and supporting
-observations. Resume reconciles earlier submissions before the next model turn.
+answer draft per proposed question, with its answer and supporting
+observations. Resume reconciles earlier proposals before the next model turn.
 An older draft can be reused when its title explicitly identifies the question
 and answer. The observation tool also accepts cited hostnames, usernames and
 indicators for the incident. Entity values must occur in the citation excerpt.
@@ -169,8 +151,8 @@ and resume. Use `history(kind="journal")` in the model tools for older entries.
 
 Every investigation loads the packaged skills from `src/forenbot/skills/`
 and receives the installed parser names from the latest SIFT preflight.
-The four skills cover source selection, Windows artifacts, static file
-inspection and recording evidence in Forenotes.
+The skills cover source selection, Windows artifacts, static file
+inspection, unpacking and decompiling, and recording evidence in Forenotes.
 
 With Forenotes enabled, the agent starts with up to eight recent observations
 and, for a selected incident, eight tasks. Its `read_forenotes` tool can page

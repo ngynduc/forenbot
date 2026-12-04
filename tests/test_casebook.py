@@ -74,7 +74,7 @@ def test_observation_graph_resumes_after_interrupted_link(case, monkeypatch):
     description = actions.dispatch("read_forenotes", '{"collection":"observations"}')["items"][0][
         "description"
     ]
-    assert "SIFT method: EVTX EventData" in description and "Question: q1" in description
+    assert "Method: EVTX EventData" in description and "Question: q1" in description
     assert "used_account" in description
     assert c.store.pending(c.run_id) == []
 
@@ -141,7 +141,7 @@ def test_journal_follow_up_and_scoped_reads(case):
     with pytest.raises(ToolError, match="Malformed"):
         actions.dispatch("read_forenotes", '{"collection":"entities","incidentId":"another"}')
     c.forenotes_enabled = False
-    assert "read_forenotes" not in [t["function"]["name"] for t in tool_schemas(True, False)]
+    assert "read_forenotes" not in [t["function"]["name"] for t in tool_schemas(False)]
     with pytest.raises(ToolError, match="unavailable"):
         actions.dispatch("read_forenotes", '{"collection":"observations"}')
 

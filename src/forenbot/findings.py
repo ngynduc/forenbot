@@ -1,6 +1,7 @@
 import re
 
 from forenbot.casebook import link_finding_entities
+from forenbot.render import finding_text
 
 
 def mentions(title: str, value: str) -> bool:
@@ -8,14 +9,14 @@ def mentions(title: str, value: str) -> bool:
 
 
 def sync_answer_findings(controller) -> None:
-    """Publish supported proposals and accepted submissions after a turn or resume."""
+    """Publish supported proposals and answers after a turn or resume."""
     if not controller.forenotes_enabled or not controller.incident_id:
         return
     store, run_id = controller.store, controller.run_id
     submissions = [
         row
         for row in store.records(run_id, "submission")
-        if row["data"]["status"] in {"accepted", "proposed"} and not row["data"].get("finding_id")
+        if row["data"]["status"] == "proposed" and not row["data"].get("finding_id")
     ]
     if not submissions:
         return
@@ -56,11 +57,14 @@ def sync_answer_findings(controller) -> None:
                     "incidentId": controller.incident_id,
                     "observationIds": observation_ids,
                     "title": f"{question_id} — {data['answer']}",
-                    "description": (
-                        controller.questions[question_id]["prompt"]
-                        + f"\nAnswer ({data['status']}): {data['answer']}\n"
-                        + candidate["reasoning"]
+                    "description": finding_text(
+                        question_id,
+                        controller.questions[question_id]["prompt"],
+                        data["status"],
+                        data["answer"],
+                        candidate["reasoning"],
                     ),
+                    **{k: candidate[k] for k in ("severity", "confidence") if candidate.get(k)},
                 },
             )
         store.replace(run_id, row["id"], {**data, "finding_id": result["id"]})

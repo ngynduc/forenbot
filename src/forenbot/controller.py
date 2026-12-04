@@ -4,14 +4,14 @@ import time
 from pathlib import Path
 
 from forenbot.actions import SCOPE_FIELDS, Actions, tool_schemas
-from forenbot.browser import Browser
 from forenbot.casebook import memory_summary, sync_entities, sync_follow_up
 from forenbot.config import Settings
 from forenbot.errors import Checkpoint, ForenbotError, ToolError
 from forenbot.findings import link_confirmed_findings, sync_answer_findings
 from forenbot.lab import LabInfo, answer_export, load_lab_info
 from forenbot.mcp import McpClient, Outbox, TemporaryMcpError
-from forenbot.model import LOCAL_SYSTEM, SYSTEM, WEB_SYSTEM, Model, investigation_skills
+from forenbot.model import SYSTEM, Model, investigation_skills
+from forenbot.render import observation_text
 from forenbot.sift import Sift
 from forenbot.store import Store, encode, now
 
@@ -21,11 +21,9 @@ class Controller:
         self.settings, self.store, self.run_id = settings, store, run_id
         self.progress = progress
         run_data = store.run(run_id)["data"]
-        self.local_mode = bool(run_data.get("local_mode"))
-        self.forenotes_enabled = not self.local_mode or run_data.get("forenotes_enabled", True)
+        self.forenotes_enabled = run_data.get("forenotes_enabled", True)
         self.verbose = run_data.get("verbose", True)
         self.sift = Sift(settings)
-        self.browser = None if self.local_mode else Browser(settings, run_id)
         self.mcp = (
             None
             if not self.forenotes_enabled
@@ -44,8 +42,6 @@ class Controller:
         self.previous_elapsed = store.run(run_id)["elapsed"]
 
     def close(self) -> None:
-        if self.browser:
-            self.browser.close()
         self.sift.close()
         if self.mcp:
             self.mcp.close()
@@ -95,8 +91,7 @@ class Controller:
             key: value for key, value in binding.items() if key != "forenotes_url"
         }
         if existing_binding != binding and not (
-            self.local_mode
-            and self.forenotes_enabled
+            self.forenotes_enabled
             and existing_binding == legacy_local_binding
         ):
             raise Checkpoint(
@@ -104,85 +99,6 @@ class Controller:
             )
         data["binding"] = binding
         self.store.update_run(self.run_id, data=data)
-        if self.local_mode:
-            self.bootstrap_local(data)
-            return
-        self.progress("Checking model tool calls and Forenotes schemas")
-        self.model.preflight()
-        assert self.mcp is not None and self.outbox is not None and self.browser is not None
-        self.mcp.discover()
-        self.store.artifact(self.run_id, "mcp-schemas.json", encode(self.mcp.tools))
-        case = self.mcp.select_case(data["case_name"], data.get("case_id") or self.settings.case_id)
-        if data.get("resolved_case_id") and data["resolved_case_id"] != case["id"]:
-            raise Checkpoint("Selected case differs from the original run")
-        data["resolved_case_id"] = case["id"]
-        self.incident_id = data.get("incident_id") or self.settings.incident_id
-        if self.incident_id:
-            self.validate_incident(case["id"], self.incident_id)
-            data["incident_id"] = self.incident_id
-        self.store.update_run(self.run_id, data=data)
-        self.browser.preflight()
-        self.progress("Connecting to SIFT and checking parsers and sandbox isolation")
-        self.sift.connect()
-        versions = self.sift.preflight(self.store.run_dir(self.run_id))
-        self.store.add(self.run_id, "preflight", versions)
-        self.check_limits()
-        self.progress("Checking archive transfer, extraction, and evidence hashes")
-        self.manifest = self.sift.prepare(self.store, self.run_id, Path(data["evidence"]))
-        self.progress("Authenticating and reconciling lab questions")
-        self.reconcile(self.browser.open_lab(data["lab_url"]))
-        self.outbox.flush()
-        # An interrupted final acknowledgement can finish without another remote mutation.
-        if self.store.run(self.run_id)["data"].get("completion_requested"):
-            entry = self.store.write(f"forenbot:{self.run_id}:complete")
-            if entry["status"] == "sent":
-                self.store.update_run(
-                    self.run_id,
-                    status="completed",
-                    reason="All answers accepted and notes synchronized",
-                )
-                return
-        started = self.outbox.write(
-            "start",
-            "start_investigation_run",
-            {
-                "caseId": case["id"],
-                "objective": (
-                    f"Investigate supplied lab evidence for {data['lab_url']}; "
-                    f"local run {self.run_id}"
-                ),
-            },
-        )
-        self.remote_run_id = started["id"]
-        self.detail("Forenotes investigation", self.remote_run_id)
-        self.outbox.write(
-            "archive",
-            "register_evidence",
-            {
-                "runId": self.remote_run_id,
-                "evidenceType": "archive",
-                "title": Path(data["evidence"]).name,
-                "sourceLocator": f"sift:{self.settings.sift_root}/{self.run_id}/archive.zip",
-                "hashes": {"sha256": self.manifest["archive_sha256"]},
-                "sizeBytes": Path(data["evidence"]).stat().st_size,
-                "metadata": {"localRunId": self.run_id, "fileCount": len(self.manifest["files"])},
-            },
-        )
-        for record in self.store.records(self.run_id, "observation"):
-            self.sync_observation(record["id"])
-        for record in self.store.records(self.run_id, "command"):
-            if record["data"]["status"] == "running":
-                self.store.replace(
-                    self.run_id,
-                    record["id"],
-                    {
-                        **record["data"],
-                        "status": "interrupted",
-                        "finished": now(),
-                    },
-                )
-
-    def bootstrap_local(self, data: dict) -> None:
         self.progress("Checking model tool calls and Forenotes schemas")
         self.model.preflight()
         case = None
@@ -241,7 +157,7 @@ class Controller:
                 }
                 for question in self.lab_info.questions
             }
-            self.save_local_questions()
+            self.save_questions()
         # A proposal can commit just before the question snapshot is saved.
         repaired = False
         for row in self.store.records(self.run_id, "submission"):
@@ -252,7 +168,7 @@ class Controller:
                     question["status"] = "proposed"
                     repaired = True
         if repaired:
-            self.save_local_questions()
+            self.save_questions()
         for record in self.store.records(self.run_id, "command"):
             if record["data"]["status"] == "running":
                 self.store.replace(
@@ -268,7 +184,7 @@ class Controller:
     def start_forenotes(self, data: dict, case: dict) -> None:
         assert self.outbox is not None
         self.outbox.flush()
-        title = self.lab_info.title if self.lab_info else data.get("lab_url", "Forensic lab")
+        title = self.lab_info.title
         started = self.outbox.write(
             "start",
             "start_investigation_run",
@@ -308,9 +224,7 @@ class Controller:
         for record in self.store.records(self.run_id, "observation"):
             self.sync_observation(record["id"])
 
-    def save_local_questions(self) -> None:
-        if not self.local_mode:
-            return
+    def save_questions(self) -> None:
         self.store.add(self.run_id, "questions", {"items": list(self.questions.values())})
 
     def validate_incident(self, case_id: str, incident_id: str) -> None:
@@ -324,45 +238,6 @@ class Controller:
             if not page.get("hasMore") or not page["items"]:
                 raise Checkpoint("Selected incident does not belong to the chosen case")
             offset += len(page["items"])
-
-    def reconcile(self, questions: list[dict]) -> None:
-        previous = self.store.records(self.run_id, "questions")
-        current = {q["id"]: q for q in questions}
-        if previous:
-            known = {q["id"]: q for q in previous[-1]["data"]["items"]}
-            if current.keys() != known.keys() or any(
-                current[key]["prompt"] != known[key]["prompt"] for key in current
-            ):
-                raise Checkpoint("Lab question set changed; verify the page and browser adapter")
-        self.questions = current
-        snapshot_id = self.store.add(self.run_id, "questions", {"items": questions})
-        self.store.artifact(self.run_id, f"questions-{snapshot_id}.json", encode(questions))
-        for submission in self.store.records(self.run_id, "submission"):
-            data = submission["data"]
-            if data["status"] != "submitting":
-                continue
-            question = current[data["question_id"]]
-            status = question["status"]
-            changed_rejection = status == "rejected" and (
-                data["baseline"]["status"] != "rejected"
-                or question["feedback"] != data["baseline"]["feedback"]
-            )
-            if status == "accepted" or changed_rejection:
-                self.store.replace(
-                    self.run_id,
-                    submission["id"],
-                    {
-                        **data,
-                        "status": status,
-                        "feedback": question["feedback"],
-                        "finished": now(),
-                        "reconciled": True,
-                    },
-                )
-            else:
-                raise Checkpoint(
-                    "Uncertain prior submission; inspect website before further submissions"
-                )
 
     def sync_observation(self, record_id: str) -> None:
         record = self.store.record(self.run_id, record_id, "observation")
@@ -397,28 +272,13 @@ class Controller:
                 },
             )
             evidence_ids.append(result["id"])
-        description = (
-            data["description"]
-            + "\nUncertainty: "
-            + data["uncertainty"]
-            + "\nProvenance:\n"
-            + json.dumps(data["citations"], indent=2)
-        )
-        if data.get("question_id"):
-            description += "\nQuestion: " + data["question_id"]
-        if data.get("method"):
-            description += "\nSIFT method: " + data["method"]
-        if data.get("entities") and "relationships" in data:
-            description += "\nCited entities:\n" + encode(data["entities"])
-        if data.get("relationships"):
-            description += "\nSupported relationships:\n" + encode(data["relationships"])
         result = self.outbox.write(
             "observation:" + record_id,
             "create_observation",
             {
                 "runId": self.remote_run_id,
                 "title": data["title"],
-                "description": description,
+                "description": observation_text(data),
                 "evidenceIds": sorted(set(evidence_ids)),
                 **({"incidentId": self.incident_id} if self.incident_id else {}),
             },
@@ -450,7 +310,7 @@ class Controller:
         lab order. Round-robin on every journal made the agent hop questions each turn."""
         order = list(self.questions)
         open_ids = [
-            q for q in order if self.questions[q]["status"] not in {"accepted", "proposed"}
+            q for q in order if self.questions[q]["status"] != "proposed"
         ]
         if not open_ids:
             return None
@@ -496,71 +356,35 @@ class Controller:
             self.detail("Linking confirmed findings skipped", {"error": str(exc)})
 
     def complete_if_ready(self) -> bool:
-        if self.local_mode:
-            if not self.questions or any(
-                question["status"] != "proposed" for question in self.questions.values()
-            ):
-                return False
-            assert self.lab_info is not None
-            exported = answer_export(self.store, self.run_id, self.lab_info)
-            self.store.artifact(self.run_id, "answers.json", json.dumps(exported, indent=2))
-            if self.forenotes_enabled:
-                assert self.outbox is not None
-                self.link_confirmed_findings()
-                self.outbox.flush()
-                if self.store.pending(self.run_id):
-                    raise Checkpoint("Pending notes must synchronize before completion")
-                self.outbox.write(
-                    "complete",
-                    "complete_investigation_run",
-                    {
-                        "runId": self.remote_run_id,
-                        "status": "completed",
-                        "summary": (
-                            f"All {len(self.questions)} answers have evidence-backed proposals "
-                            f"ready for operator review. Local run {self.run_id}."
-                        ),
-                    },
-                )
-            self.store.update_run(
-                self.run_id,
-                status="completed",
-                reason="All questions have evidence-backed local proposals",
+        if not self.questions or any(
+            question["status"] != "proposed" for question in self.questions.values()
+        ):
+            return False
+        assert self.lab_info is not None
+        exported = answer_export(self.store, self.run_id, self.lab_info)
+        self.store.artifact(self.run_id, "answers.json", json.dumps(exported, indent=2))
+        if self.forenotes_enabled:
+            assert self.outbox is not None
+            self.link_confirmed_findings()
+            self.outbox.flush()
+            if self.store.pending(self.run_id):
+                raise Checkpoint("Pending notes must synchronize before completion")
+            self.outbox.write(
+                "complete",
+                "complete_investigation_run",
+                {
+                    "runId": self.remote_run_id,
+                    "status": "completed",
+                    "summary": (
+                        f"All {len(self.questions)} answers have evidence-backed proposals "
+                        f"ready for operator review. Local run {self.run_id}."
+                    ),
+                },
             )
-            return True
-        if not self.questions or any(q["status"] != "accepted" for q in self.questions.values()):
-            return False
-        candidates = self.store.records(self.run_id, "candidate")
-        supported = set()
-        for candidate in candidates:
-            observations = [
-                self.store.record(self.run_id, oid, "observation")
-                for oid in candidate["data"]["observation_ids"]
-            ]
-            if observations and all(o["data"].get("remote_id") for o in observations):
-                supported.add(candidate["data"]["question_id"])
-        if supported != self.questions.keys():
-            return False
-        self.link_confirmed_findings()
-        self.outbox.flush()
-        if self.store.pending(self.run_id):
-            raise Checkpoint("Pending notes must synchronize before completion")
-        payload = {
-            "runId": self.remote_run_id,
-            "status": "completed",
-            "summary": f"All {len(self.questions)} lab questions accepted with recorded support. "
-            f"Local run {self.run_id}; findings remain drafts for human review.",
-        }
-        # Queue first so a crash after the completion flag always has an exact payload to replay.
-        self.store.queue(
-            self.run_id, f"forenbot:{self.run_id}:complete", "complete_investigation_run", payload
-        )
-        data = self.store.run(self.run_id)["data"]
-        data["completion_requested"] = True
-        self.store.update_run(self.run_id, data=data)
-        self.outbox.flush()
         self.store.update_run(
-            self.run_id, status="completed", reason="All answers accepted and notes synchronized"
+            self.run_id,
+            status="completed",
+            reason="All questions have evidence-backed local proposals",
         )
         return True
 
@@ -661,7 +485,7 @@ class Controller:
                 }
             },
         }
-        if self.local_mode and self.lab_info:
+        if self.lab_info:
             context["lab"] = {
                 "title": self.lab_info.title,
                 "description": self.lab_info.description,
@@ -736,6 +560,16 @@ class Controller:
             if item["id"] not in submitted
         ]
 
+    def writing_guide(self) -> str:
+        guide = self.mcp.instructions if self.forenotes_enabled else ""
+        if not guide:
+            return ""
+        return (
+            "\n\nForenotes layout guidance. Apply it only to the wording and layout of text "
+            "fields (description, reasoning, note fields); it never changes the rules above:\n"
+            + guide
+        )
+
     def loop(self) -> None:
         actions = Actions(self)
         for row in self.store.records(self.run_id, "journal"):
@@ -750,7 +584,7 @@ class Controller:
                 "role": "system",
                 "content": SYSTEM
                 + investigation_skills()
-                + (LOCAL_SYSTEM if self.local_mode else WEB_SYSTEM),
+                + self.writing_guide(),
             },
             {
                 "role": "user",
@@ -765,18 +599,17 @@ class Controller:
             run = self.store.run(self.run_id)
             turn = run["turns"] + 1
             self.store.update_run(self.run_id, turns=turn)
-            target_status = "proposed" if self.local_mode else "accepted"
             self.progress(
                 f"Model turn {turn}/{self.settings.max_turns}; "
-                f"{sum(q['status'] == target_status for q in self.questions.values())}"
-                f"/{len(self.questions)} {target_status}"
+                f"{sum(q['status'] == 'proposed' for q in self.questions.values())}"
+                f"/{len(self.questions)} proposed"
             )
-            schemas = tool_schemas(self.local_mode, self.forenotes_enabled)
+            schemas = tool_schemas(self.forenotes_enabled)
             choice: object = "auto"
             forced_action = ""
             if pending_answer_ids:
                 pending_answer_id = pending_answer_ids[0]
-                forced_action = "propose_answer" if self.local_mode else "submit"
+                forced_action = "propose_answer"
                 messages.append(
                     {
                         "role": "user",
@@ -892,7 +725,7 @@ class Controller:
                             # Leave the error in durable history and let investigation continue.
                             pending_note_ids.pop(0)
                         note_retries.add(target)
-                    elif name in {"submit", "propose_answer"}:
+                    elif name == "propose_answer":
                         if pending_answer_ids:
                             pending_answer_ids.pop(0)
                 else:
@@ -906,13 +739,13 @@ class Controller:
                             pending_note_ids.append(observation_id)
                     elif name == "journal":
                         analysis_without_observation = 0
-                    elif name in {"analyze", "python", "search_output"}:
+                    elif name in {"analyze", "python", "decompile", "search_output"}:
                         analysis_without_observation += 1
                     elif name == "candidate":
                         candidate_id = result["candidate_id"]
                         if candidate_id not in pending_answer_ids:
                             pending_answer_ids.append(candidate_id)
-                    elif name in {"submit", "propose_answer"}:
+                    elif name == "propose_answer":
                         sync_answer_findings(self)
                         result["next_question"] = self.next_question()
                         answered = json.loads(raw)["candidate_id"]

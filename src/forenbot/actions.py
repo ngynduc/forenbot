@@ -1,6 +1,7 @@
 import hashlib
 import json
 import re
+from importlib.resources import files
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -10,6 +11,7 @@ from forenbot.casebook import existing_entity, read_page, sync_follow_up
 from forenbot.errors import Checkpoint, ToolError
 from forenbot.remote.archive import sha256
 from forenbot.store import now
+from forenbot.timeline import utc
 
 
 class Arguments(BaseModel):
@@ -24,6 +26,18 @@ class Inventory(Arguments):
 
 class Analyze(Arguments):
     command: str = Field(min_length=1, max_length=20000)
+
+
+class Decompile(Arguments):
+    path: str = Field(pattern="^/(evidence|work|previous)/", max_length=2000)
+    targets: list[str] = Field(
+        default_factory=list,
+        max_length=10,
+        description="Function address (0x...), function or import name, or string text; "
+        "imports and strings decompile the functions that reference them. "
+        "Empty lists imports and functions. For code reported outside any function, "
+        "pass its start address.",
+    )
 
 
 class History(Inventory):
@@ -110,6 +124,12 @@ class Observation(Arguments):
     title: str = Field(min_length=1, max_length=300)
     description: str = Field(min_length=1, max_length=10000)
     uncertainty: str = Field(min_length=1, max_length=2000)
+    event_time: str | None = Field(
+        default=None,
+        max_length=40,
+        description="When the observed event happened (ISO 8601, UTC unless offset given), "
+        "copied from a cited excerpt. Omit for static facts and file compile times.",
+    )
     citations: list[Citation] = Field(min_length=1, max_length=10)
 
 
@@ -117,6 +137,12 @@ class Candidate(Arguments):
     question_id: str
     answer: str = Field(min_length=1, max_length=1000)
     reasoning: str = Field(min_length=1, max_length=5000)
+    severity: Literal["critical", "high", "medium", "low"] | None = Field(
+        default=None, description="Incident severity of this finding."
+    )
+    confidence: Literal["high", "medium", "low"] | None = Field(
+        default=None, description="Confidence that the evidence supports the answer."
+    )
     observation_ids: list[str] = Field(min_length=1, max_length=20)
 
 
@@ -146,6 +172,11 @@ DEFINITIONS = {
         "Search saved commands, observations, candidates, submissions or MCP notes.",
     ),
     "analyze": (Analyze, "Run a static-analysis shell command in the SIFT sandbox."),
+    "decompile": (
+        Decompile,
+        "Ghidra decompiler for a native binary (PE, ELF, Mach-O, dumped image). Use for any "
+        "question about what code does. Analysis is cached per sample.",
+    ),
     "python": (Python, "Run your generated static-analysis Python script in the SIFT sandbox."),
     "search_output": (
         SearchOutput,
@@ -153,9 +184,9 @@ DEFINITIONS = {
     ),
     "observe": (Observation, "Record a verified observation with artifact and output citations."),
     "candidate": (Candidate, "Persist an evidence-supported candidate answer for a question."),
-    "submit": (
+    "propose_answer": (
         Submit,
-        "Submit a recorded candidate; requires support and enforces attempt limits.",
+        "Store an evidence-supported candidate answer locally for operator review.",
     ),
     "note": (
         Note,
@@ -165,21 +196,14 @@ DEFINITIONS = {
 }
 
 
-def tool_schemas(local_mode: bool = False, forenotes_enabled: bool = True) -> list[dict]:
+def tool_schemas(forenotes_enabled: bool = True) -> list[dict]:
     definitions = dict(DEFINITIONS)
     if not forenotes_enabled:
         definitions.pop("read_forenotes")
-    if local_mode:
-        definitions.pop("submit")
-        definitions["propose_answer"] = (
-            Submit,
-            "Store an evidence-supported candidate answer locally for operator review.",
+        definitions["note"] = (
+            Note,
+            "Store a supported hypothesis, timeline, entity, or draft finding locally.",
         )
-        if not forenotes_enabled:
-            definitions["note"] = (
-                Note,
-                "Store a supported hypothesis, timeline, entity, or draft finding locally.",
-            )
     return [
         {
             "type": "function",
@@ -234,18 +258,14 @@ class Actions:
         self.store, self.run_id = controller.store, controller.run_id
 
     def dispatch(self, name: str, raw: str) -> dict:
-        definitions = dict(DEFINITIONS)
-        if self.c.local_mode:
-            definitions.pop("submit")
-            definitions["propose_answer"] = (Submit, "")
-        if name not in definitions:
+        if name not in DEFINITIONS:
             raise ToolError("Unknown tool")
         try:
-            args = definitions[name][0].model_validate_json(raw)
+            args = DEFINITIONS[name][0].model_validate_json(raw)
         except ValidationError as exc:
             errors = [{"path": list(e["loc"]), "error": e["msg"]} for e in exc.errors()]
             raise ToolError("Malformed tool arguments: " + json.dumps(errors)) from exc
-        return getattr(self, "submit" if name == "propose_answer" else name)(args)
+        return getattr(self, name)(args)
 
     def journal(self, args: Journal) -> dict:
         if args.question_id not in self.c.questions:
@@ -278,6 +298,16 @@ class Actions:
     def analyze(self, args: Analyze) -> dict:
         return self.c.sift.execute(
             self.store, self.run_id, command=args.command, timeout=self.c.remaining_command_time()
+        )
+
+    def decompile(self, args: Decompile) -> dict:
+        script = files("forenbot").joinpath("ghidra_decompile.py").read_text()
+        header = f"SAMPLE = {args.path!r}\nTARGETS = {args.targets!r}\n"
+        return self.c.sift.execute(
+            self.store,
+            self.run_id,
+            script=header + script,
+            timeout=self.c.remaining_command_time(),
         )
 
     def history(self, args: History) -> dict:
@@ -407,7 +437,14 @@ class Actions:
         ]
         dropped = [e.value for e in args.entities if (e.kind, e.value) not in kept]
         edges_dropped = len(args.relationships) - len(relationships)
-        args = args.model_copy(update={"entities": entities, "relationships": relationships})
+        # Same rule as entities: an event time must be readable in a cited excerpt.
+        stamp = (args.event_time or "")[:19].replace("T", " ")
+        event_time = args.event_time
+        if not (utc(event_time or "") and any(stamp in x.replace("T", " ") for x in excerpts)):
+            event_time = None
+        args = args.model_copy(
+            update={"entities": entities, "relationships": relationships, "event_time": event_time}
+        )
         data = {**args.model_dump(), "citations": citations}
         record_id = self.store.add(self.run_id, "observation", data)
         self.c.sync_observation(record_id)
@@ -420,6 +457,7 @@ class Actions:
             else 0,
             **({"entities_dropped_not_in_excerpt": dropped} if dropped else {}),
             **({"relationships_dropped": edges_dropped} if edges_dropped else {}),
+            **({"event_time_dropped_not_in_excerpt": True} if stamp and not event_time else {}),
         }
 
     def supported(self, ids: list[str]) -> list[dict]:
@@ -438,92 +476,34 @@ class Actions:
         record_id = self.store.add(self.run_id, "candidate", args.model_dump())
         return {"candidate_id": record_id}
 
-    def submit(self, args: Submit) -> dict:
+    def propose_answer(self, args: Submit) -> dict:
         candidate = self.store.record(self.run_id, args.candidate_id, "candidate")["data"]
-        supported = self.supported(candidate["observation_ids"])
+        self.supported(candidate["observation_ids"])
         question_id = candidate["question_id"]
-        question = self.c.questions[question_id]
-        if self.c.local_mode:
-            previous = [
-                item
-                for item in self.store.records(self.run_id, "submission")
-                if item["data"]["question_id"] == question_id
-                and item["data"]["status"] == "proposed"
-            ]
-            if previous:
-                raise ToolError("A local answer is already proposed for this question")
-            submission_id = self.store.add(
-                self.run_id,
-                "submission",
-                {
-                    "candidate_id": args.candidate_id,
-                    "question_id": question_id,
-                    "answer": candidate["answer"],
-                    "reasoning": candidate["reasoning"],
-                    "observation_ids": candidate["observation_ids"],
-                    "status": "proposed",
-                    "finished": now(),
-                },
-            )
-            self.c.questions[question_id]["status"] = "proposed"
-            self.c.save_local_questions()
-            return {"submission_id": submission_id, "status": "proposed_locally"}
-        self.c.reconcile(self.c.browser.questions())
-        question = self.c.questions[question_id]
-        if question["status"] == "accepted":
-            return {"status": "accepted", "source": "website reconciliation"}
-        attempts = [
-            r
-            for r in self.store.records(self.run_id, "submission")
-            if r["data"]["question_id"] == question_id and r["data"]["status"] != "not_sent"
+        previous = [
+            item
+            for item in self.store.records(self.run_id, "submission")
+            if item["data"]["question_id"] == question_id
+            and item["data"]["status"] == "proposed"
         ]
-        if any(r["data"]["status"] == "submitting" for r in attempts):
-            raise Checkpoint("Previous submission has uncertain outcome; inspect the website")
-        if len(attempts) >= self.c.settings.max_submissions:
-            raise Checkpoint("Submission limit reached for question " + question_id)
-        if any(r["data"]["answer"].casefold() == candidate["answer"].casefold() for r in attempts):
-            raise ToolError("Duplicate answer prevented; review evidence rather than retry guesses")
-        rejected = [r for r in attempts if r["data"]["status"] == "rejected"]
-        if rejected:
-            cutoff = rejected[-1]["data"]["finished"]
-            if not any(
-                citation["command_created"] > cutoff
-                for obs in supported
-                for citation in obs["data"]["citations"]
-            ):
-                raise ToolError(
-                    "Rejected answer requires new analysis and a new supporting observation"
-                )
-        data = {
-            "candidate_id": args.candidate_id,
-            "question_id": question_id,
-            "answer": candidate["answer"],
-            "status": "submitting",
-            "baseline": {"status": question["status"], "feedback": question.get("feedback", "")},
-        }
-        submission_id = self.store.add(self.run_id, "submission", data)
-        try:
-            result = self.c.browser.submit(question_id, candidate["answer"])
-        except ToolError as exc:
-            self.store.replace(
-                self.run_id,
-                submission_id,
-                {
-                    **data,
-                    "status": "not_sent",
-                    "finished": now(),
-                    "reason": str(exc),
-                },
-            )
-            raise
-        data.update(status=result["status"], feedback=result["feedback"], finished=now())
-        self.store.replace(self.run_id, submission_id, data)
-        self.c.reconcile(self.c.browser.questions())
-        return {
-            "submission_id": submission_id,
-            "status": data["status"],
-            "feedback": data["feedback"],
-        }
+        if previous:
+            raise ToolError("A local answer is already proposed for this question")
+        submission_id = self.store.add(
+            self.run_id,
+            "submission",
+            {
+                "candidate_id": args.candidate_id,
+                "question_id": question_id,
+                "answer": candidate["answer"],
+                "reasoning": candidate["reasoning"],
+                "observation_ids": candidate["observation_ids"],
+                "status": "proposed",
+                "finished": now(),
+            },
+        )
+        self.c.questions[question_id]["status"] = "proposed"
+        self.c.save_questions()
+        return {"submission_id": submission_id, "status": "proposed_locally"}
 
     def note(self, args: Note) -> dict:
         observations = self.supported(args.observation_ids)
@@ -549,7 +529,7 @@ class Actions:
         if args.kind in {"hypothesis", "draft_finding"}:
             payload["observationIds"] = [r["data"]["remote_id"] for r in observations]
         else:
-            support = "\nSupported observations: " + json.dumps(
+            support = "\n\nSupported observations:\n" + json.dumps(
                 [{"localId": r["id"], "forenotesId": r["data"]["remote_id"]} for r in observations]
             )
             field = "notes" if args.kind == "entity" else "description"

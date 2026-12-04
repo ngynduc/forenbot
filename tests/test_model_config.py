@@ -19,10 +19,10 @@ def test_missing_configuration_is_explicit_and_secret_safe(monkeypatch, tmp_path
 
 
 def test_valid_configuration_and_rejected_root(config):
-    config.validate_required()
+    config.validate_solve_required()
     config.ssh_user = "root"
     with pytest.raises(ForenbotError, match="unprivileged"):
-        config.validate_required()
+        config.validate_solve_required()
 
 
 @pytest.mark.parametrize(
@@ -37,8 +37,8 @@ def test_insecure_endpoint(url):
     "url",
     [
         "http://127.0.0.1:8001/v1",
-        "http://192.168.100.227:20128/v1",
-        "http://100.91.27.91:8000/v1",
+        "http://192.168.0.10:20128/v1",
+        "http://100.64.0.1:8000/v1",
     ],
 )
 def test_private_http_endpoint(url):

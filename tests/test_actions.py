@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from forenbot.actions import Actions, tool_schemas
+from forenbot.actions import Actions
 from forenbot.errors import Checkpoint, ToolError
 from tests.helpers import make_controller, observation_args
 
@@ -74,7 +74,7 @@ def test_observation_has_complete_provenance_in_forenotes(ready):
     observation = next(args for name, args, result in writes if name == "create_observation")
     assert observation["evidenceIds"]
     for expected in [
-        "events.txt",
+        r"events\\.txt",  # Markdown-escaped inside a JSON string
         "EventID 7045",
         "artifact_sha256",
         "output_sha256",
@@ -116,26 +116,6 @@ def test_output_tamper_blocks_observation(ready):
     (controller.store.run_dir(controller.run_id) / command["stdout"]).write_text("modified")
     with pytest.raises(Checkpoint, match="changed"):
         call(actions, "observe", observation_args(command["command_id"]))
-
-
-def test_rejection_requires_new_analysis_prevents_duplicates_and_limits(ready):
-    controller, actions, _ = ready
-    obs = support(actions)
-    wrong = candidate(actions, obs, "wrong.sys")
-    assert call(actions, "submit", {"candidate_id": wrong})["status"] == "rejected"
-    with pytest.raises(ToolError, match="Duplicate"):
-        call(actions, "submit", {"candidate_id": wrong})
-    corrected = candidate(actions, obs)
-    with pytest.raises(ToolError, match="new analysis"):
-        call(actions, "submit", {"candidate_id": corrected})
-    controller.settings.max_submissions = 1
-    with pytest.raises(Checkpoint, match="limit"):
-        call(actions, "submit", {"candidate_id": corrected})
-    controller.settings.max_submissions = 3
-    new_obs = support(actions)
-    verified = candidate(actions, new_obs)
-    assert call(actions, "submit", {"candidate_id": verified})["status"] == "accepted"
-    assert controller.browser.submissions == ["wrong.sys", "fixture.sys"]
 
 
 def test_note_scope_cannot_be_overridden_and_drafts_need_incident(ready):
@@ -203,26 +183,6 @@ def test_search_finds_match_beyond_excerpt_in_long_line(ready):
     assert result["items"][0]["column"] == 49800
 
 
-def test_input_format_error_does_not_consume_submission_attempt(ready, monkeypatch):
-    controller, actions, _ = ready
-    obs = support(actions)
-    cid = candidate(actions, obs)
-    original = controller.browser.submit
-
-    def invalid(*args):
-        raise ToolError("Answer does not match the site's input format")
-
-    monkeypatch.setattr(controller.browser, "submit", invalid)
-    with pytest.raises(ToolError, match="format"):
-        call(actions, "submit", {"candidate_id": cid})
-    assert (
-        controller.store.records(controller.run_id, "submission")[-1]["data"]["status"]
-        == "not_sent"
-    )
-    monkeypatch.setattr(controller.browser, "submit", original)
-    assert call(actions, "submit", {"candidate_id": cid})["status"] == "accepted"
-
-
 def test_history_recovers_prior_tool_and_note_ids(ready):
     _, actions, _ = ready
     obs = support(actions)
@@ -239,16 +199,6 @@ def test_history_recovers_prior_tool_and_note_ids(ready):
     assert records["items"][0]["id"] == obs
     notes = call(actions, "history", {"kind": "note", "contains": "create_hypothesis"})
     assert notes["items"][0]["result"]["id"]
-
-
-def test_local_mode_exposes_propose_but_not_submit(ready):
-    controller, actions, _ = ready
-    controller.local_mode = True
-    schemas = {item["function"]["name"] for item in tool_schemas(True)}
-    assert "propose_answer" in schemas
-    assert "submit" not in schemas
-    with pytest.raises(ToolError, match="Unknown"):
-        actions.dispatch("submit", '{"candidate_id":"missing"}')
 
 
 def test_cited_entity_sync_is_repeatable_and_schema_is_model_scoped(ready):

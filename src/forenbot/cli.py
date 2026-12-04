@@ -9,8 +9,7 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
-from forenbot.browser import Browser
-from forenbot.config import Settings, validate_url
+from forenbot.config import Settings
 from forenbot.controller import Controller
 from forenbot.errors import ForenbotError
 from forenbot.lab import answer_export, load_lab_info
@@ -18,6 +17,7 @@ from forenbot.mcp import McpClient, TemporaryMcpError
 from forenbot.model import Model
 from forenbot.sift import Sift
 from forenbot.store import Store, encode
+from forenbot.timeline import apply_plan, build_plan
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -42,22 +42,15 @@ def fail(error: Exception) -> None:
 
 
 @app.command()
-def doctor(
-    local: Annotated[bool, typer.Option(help="Check manual-review solve requirements")] = False,
-):
+def doctor():
     """Check configuration, model tools, MCP discovery, SSH and sandbox parsers."""
     config = settings()
     sift = mcp = model = None
     try:
-        if local:
-            config.validate_solve_required()
-        else:
-            config.validate_required()
+        config.validate_solve_required()
         config.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         directory = config.data_dir / "doctor"
         directory.mkdir(exist_ok=True, mode=0o700)
-        if not local:
-            Browser(config, "doctor").preflight()
         console.print("Checking model tool calls")
         model = Model(
             config.model_base_url, config.model_name, config.model_api_key.get_secret_value()
@@ -75,14 +68,7 @@ def doctor(
         result = sift.preflight(directory)
         for family, tools in result["tools"].items():
             console.print(f"  {family}: {', '.join(tools)}")
-        if local:
-            console.print(
-                "Manual-review preflight passed. No browser was used; Forenotes is ready."
-            )
-        else:
-            console.print(
-                "Preflight passed. Browser login is checked when opening the selected lab."
-            )
+        console.print("Preflight passed.")
     except (ForenbotError, TemporaryMcpError, OSError) as exc:
         fail(exc)
     finally:
@@ -112,41 +98,6 @@ def execute(config: Settings, store: Store, run_id: str) -> None:
         fail(exc)
     finally:
         store.close()
-
-
-@app.command()
-def run(
-    lab_url: Annotated[str, typer.Option(help="Selected CyberDefenders lab URL")],
-    evidence: Annotated[Path, typer.Option(exists=True, dir_okay=False, resolve_path=True)],
-    case: Annotated[str, typer.Option(help="Existing demo case name")],
-    case_id: Annotated[str, typer.Option(help="Explicit case ID if name is ambiguous")] = "",
-    incident_id: Annotated[
-        str, typer.Option(help="Existing incident for timeline/entities/findings")
-    ] = "",
-    verbose: Annotated[
-        bool, typer.Option("--verbose/--quiet", help="Show bounded agent and tool details")
-    ] = True,
-):
-    """Create and investigate a new run using the supplied local archive."""
-    config = settings()
-    try:
-        config.validate_required()
-        validate_url(lab_url)
-        Browser(config, "preflight").check_url(lab_url)
-    except ForenbotError as exc:
-        fail(exc)
-    store = Store(config.data_dir)
-    run_id = store.create_run(
-        {
-            "lab_url": lab_url,
-            "evidence": str(evidence),
-            "case_name": case,
-            "case_id": case_id,
-            "incident_id": incident_id,
-            "verbose": verbose,
-        }
-    )
-    execute(config, store, run_id)
 
 
 @app.command()
@@ -222,18 +173,17 @@ def resume(
         bool, typer.Option("--verbose/--quiet", help="Show bounded agent and tool details")
     ] = True,
 ):
-    """Resume a checkpointed local or connected investigation."""
+    """Resume a checkpointed investigation."""
     config = settings()
     try:
         store = Store(config.data_dir)
         row = store.run(run_id)
-        if row["data"].get("local_mode"):
-            if row["data"].get("forenotes_enabled", True):
-                config.validate_solve_required()
-            else:
-                config.validate_local_required()
+        if not row["data"].get("local_mode"):
+            raise ForenbotError("Connected browser runs are no longer supported")
+        if row["data"].get("forenotes_enabled", True):
+            config.validate_solve_required()
         else:
-            config.validate_required()
+            config.validate_local_required()
         data = row["data"]
         data["verbose"] = verbose
         for field, value in (("case_id", case_id), ("incident_id", incident_id)):
@@ -321,6 +271,48 @@ def answers(
         store.close()
 
 
+@app.command("sync-timeline")
+def sync_timeline(
+    run_id: str,
+    apply: Annotated[bool, typer.Option(help="Write the reviewed plan to Forenotes")] = False,
+):
+    """Set evidence times and references on timeline events of confirmed findings."""
+    config = settings()
+    store = Store(config.data_dir)
+    mcp = None
+    try:
+        config.validate_solve_required()
+        path = store.run_dir(run_id) / "timeline-plan.json"
+        previous = json.loads(path.read_text()) if path.exists() else []
+        if apply and not previous:
+            raise ForenbotError("Run without --apply first and review the plan")
+        mcp = McpClient(config.forenotes_url, config.forenotes_token.get_secret_value())
+        mcp.discover()
+        with store.lock():
+            if apply:
+                count = apply_plan(store, run_id, mcp, previous)
+                console.print(f"Updated {count} timeline event(s).")
+                return
+            plan = build_plan(store, run_id, mcp, previous)
+            store.artifact(run_id, path.name, json.dumps(plan, indent=2))
+        table = Table("Question", "Current time", "New time", "Time taken from")
+        for entry in plan:
+            table.add_row(
+                entry["question"],
+                str(entry["currentTime"]),
+                entry["eventTime"] or "(none: time unchanged)",
+                entry["timeFrom"],
+            )
+        console.print(table)
+        console.print(f"Review or edit eventTime in {path}, then add --apply.")
+    except (ForenbotError, TemporaryMcpError, ValueError) as exc:
+        fail(exc)
+    finally:
+        if mcp:
+            mcp.close()
+        store.close()
+
+
 @app.command()
 def status():
     """Show saved runs without connecting to external services."""
@@ -334,17 +326,13 @@ def status():
         for row in rows:
             snapshots = store.records(row["id"], "questions")
             questions = snapshots[-1]["data"]["items"] if snapshots else []
-            local = bool(row["data"].get("local_mode"))
-            target = "proposed" if local else "accepted"
-            resolved = sum(q["status"] == target for q in questions)
+            resolved = sum(q["status"] == "proposed" for q in questions)
             table.add_row(
                 row["id"],
                 (
                     "manual+Forenotes"
-                    if local and row["data"].get("forenotes_enabled", True)
+                    if row["data"].get("forenotes_enabled", True)
                     else "manual-local"
-                    if local
-                    else "connected"
                 ),
                 row["status"],
                 f"{resolved}/{len(questions)}",

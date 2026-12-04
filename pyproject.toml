@@ -24,7 +24,7 @@ forenbot = "forenbot.cli:app"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = ["browser: real agent-browser integration", "sandbox: real OS sandbox integration"]
+markers = ["sandbox: real OS sandbox integration"]
 
 [tool.ruff]
 line-length = 100
@@ -35,7 +35,7 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.hatch.build]
 include = ["src/forenbot", "README.md", "docs", "examples", ".env.example"]
-exclude = ["*.zip", ".env", ".forenbot", "browser-state", "artifacts"]
+exclude = ["*.zip", ".env", ".forenbot", "artifacts"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/forenbot"]
