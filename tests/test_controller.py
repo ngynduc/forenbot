@@ -11,7 +11,7 @@ from forenbot.model import Model
 from forenbot.store import Store
 from tests.helpers import FakeSift, make_controller, observation_args
 from tests.mock_mcp import MockMcp
-from tests.test_actions import candidate, support
+from tests.test_actions import support
 
 
 def install_model(controller, start_step=0, fail_at=None):
@@ -34,7 +34,7 @@ def install_model(controller, start_step=0, fail_at=None):
                     "fields": {"title": "Fixture lead", "description": "Supported lead"},
                 },
             )
-        elif forced_name in {"submit", "propose_answer"}:
+        elif forced_name == "propose_answer":
             item = controller.store.records(controller.run_id, "candidate")[-1]
             name, args = forced_name, {"candidate_id": item["id"]}
         elif forced_name == "observe":
@@ -65,7 +65,7 @@ def install_model(controller, start_step=0, fail_at=None):
                 )
             else:
                 item = controller.store.records(controller.run_id, "candidate")[-1]
-                name = "propose_answer" if controller.local_mode else "submit"
+                name = "propose_answer"
                 args = {"candidate_id": item["id"]}
         return httpx.Response(
             200,
@@ -105,7 +105,6 @@ def test_full_mock_investigation_tool_loop_and_mcp_completion(config, store, run
     controller, server = make_controller(config, store, run_id)
     install_model(controller)
     assert controller.run() == "completed"
-    assert controller.browser.submissions == ["fixture.sys"]
     assert store.run(run_id)["turns"] == 6
     assert store.pending(run_id) == []
     writes = list(server.writes.values())
@@ -122,35 +121,12 @@ def test_interrupted_model_run_recovers_without_duplicate_notes(config, store, r
     assert len(store.records(run_id, "observation")) == 1
     before_writes = len(server.writes)
     reopened = Store(store.root)
-    resumed, _ = make_controller(config, reopened, run_id, server, controller.browser)
+    resumed, _ = make_controller(config, reopened, run_id, server)
     install_model(resumed, start_step=3)
     assert resumed.run() == "completed"
     assert len(server.writes) == before_writes + 1  # Only completion is new.
     assert len(reopened.records(run_id, "command")) == 1
-    assert resumed.browser.submissions == ["fixture.sys"]
     reopened.close()
-
-
-def test_ambiguous_submission_stops_and_accepted_state_reconciles(config, store, run_id):
-    controller, _ = make_controller(config, store, run_id)
-    controller.bootstrap()
-    submission_id = store.add(
-        run_id,
-        "submission",
-        {
-            "question_id": "q1",
-            "answer": "fixture.sys",
-            "status": "submitting",
-            "baseline": {"status": "unanswered", "feedback": ""},
-        },
-    )
-    with pytest.raises(Checkpoint, match="Uncertain"):
-        controller.reconcile(controller.browser.questions())
-    controller.browser.question["status"] = "accepted"
-    controller.reconcile(controller.browser.questions())
-    assert store.record(run_id, submission_id)["data"]["reconciled"]
-    assert controller.browser.submissions == []
-    controller.close()
 
 
 def test_turn_and_time_limits_survive_resume(config, store, run_id):
@@ -161,19 +137,6 @@ def test_turn_and_time_limits_survive_resume(config, store, run_id):
     controller.previous_elapsed = config.max_seconds
     with pytest.raises(Checkpoint, match="time"):
         controller.remaining_command_time()
-    controller.close()
-
-
-def test_completion_requires_support_even_if_site_already_accepted(config, store, run_id):
-    controller, server = make_controller(config, store, run_id)
-    controller.bootstrap()
-    controller.questions["q1"]["status"] = "accepted"
-    assert not controller.complete_if_ready()
-    actions = Actions(controller)
-    obs = support(actions)
-    candidate(actions, obs)
-    assert controller.complete_if_ready()
-    assert not store.pending(run_id)
     controller.close()
 
 
@@ -211,12 +174,10 @@ def test_resume_after_remote_completion_before_local_ack(config, store, run_id, 
 
     monkeypatch.setattr(store, "update_run", fail_once)
     assert controller.run() == "checkpoint"
-    assert store.run(run_id)["data"]["completion_requested"]
     writes = len(server.writes)
-    resumed, _ = make_controller(config, store, run_id, server, controller.browser)
+    resumed, _ = make_controller(config, store, run_id, server)
     assert resumed.run() == "completed"
     assert len(server.writes) == writes
-    assert resumed.browser.submissions == ["fixture.sys"]
 
 
 def test_running_commands_recover_as_interrupted_without_replay(config, store, run_id):
@@ -284,7 +245,7 @@ def test_analysis_budget_forces_observation(config, store, run_id):
     controller.close()
 
 
-def test_local_solve_uses_forenotes_without_browser(config, store, tmp_path):
+def test_solve_uses_forenotes(config, store, tmp_path):
     lab_info = tmp_path / "lab.json"
     lab_info.write_text(
         json.dumps(
@@ -311,7 +272,6 @@ def test_local_solve_uses_forenotes_without_browser(config, store, tmp_path):
         }
     )
     controller = Controller(config, store, local_run, progress=lambda _: None)
-    assert controller.browser is None
     assert controller.mcp is not None
     assert controller.outbox is not None
     controller.sift.close()
@@ -335,7 +295,6 @@ def test_local_solve_uses_forenotes_without_browser(config, store, tmp_path):
     assert exported["answers"][0]["observations"][0]["citations"]
     tool_names = [item["data"]["name"] for item in store.records(local_run, "tool")]
     assert "propose_answer" in tool_names
-    assert "submit" not in tool_names
 
 
 def test_local_solve_can_explicitly_disable_forenotes(config, store, tmp_path):
@@ -360,7 +319,6 @@ def test_local_solve_can_explicitly_disable_forenotes(config, store, tmp_path):
         }
     )
     controller = Controller(config, store, local_run, progress=lambda _: None)
-    assert controller.browser is None
     assert controller.mcp is None
     assert controller.outbox is None
     controller.close()

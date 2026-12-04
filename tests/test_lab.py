@@ -46,10 +46,7 @@ def test_reject_invalid_lab_info(tmp_path, payload):
         load_lab_info(path)
 
 
-def test_local_configuration_does_not_require_browser_or_forenotes(config):
-    config.browser_username = ""
-    config.browser_password = ""
-    config.browser_encryption_key = ""
+def test_local_configuration_does_not_require_forenotes(config):
     config.forenotes_url = ""
     config.forenotes_token = ""
     config.validate_local_required()

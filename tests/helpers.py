@@ -8,38 +8,7 @@ from forenbot.sift import Sift
 from forenbot.store import encode
 from tests.mock_mcp import MockMcp
 
-QUESTION = {
-    "id": "q1",
-    "prompt": "Which driver?",
-    "format": "filename.sys",
-    "status": "unanswered",
-    "feedback": "",
-}
 EVENT = "EventID=7045 driver=fixture.sys"
-
-
-class FakeBrowser:
-    def __init__(self):
-        self.question = dict(QUESTION)
-        self.submissions = []
-
-    def preflight(self):
-        pass
-
-    def open_lab(self, url):
-        return self.questions()
-
-    def questions(self):
-        return [dict(self.question)]
-
-    def submit(self, question_id, answer):
-        self.submissions.append(answer)
-        self.question["status"] = "accepted" if answer == "fixture.sys" else "rejected"
-        self.question["feedback"] = self.question["status"] + str(len(self.submissions))
-        return dict(self.question)
-
-    def close(self):
-        pass
 
 
 class FakeSift:
@@ -92,13 +61,12 @@ class FakeSift:
         pass
 
 
-def make_controller(config, store, run_id, server=None, browser=None):
+def make_controller(config, store, run_id, server=None):
     c = Controller(config, store, run_id, progress=lambda _: None)
     c.sift.close()
     c.mcp.close()
     c.model.close()
     c.sift = FakeSift(config)
-    c.browser = browser or FakeBrowser()
     server = server or MockMcp()
     c.mcp = McpClient(
         config.forenotes_url, "mcp-secret", httpx.Client(transport=httpx.MockTransport(server))

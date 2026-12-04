@@ -9,14 +9,14 @@ def mentions(title: str, value: str) -> bool:
 
 
 def sync_answer_findings(controller) -> None:
-    """Publish supported proposals and accepted submissions after a turn or resume."""
+    """Publish supported proposals and answers after a turn or resume."""
     if not controller.forenotes_enabled or not controller.incident_id:
         return
     store, run_id = controller.store, controller.run_id
     submissions = [
         row
         for row in store.records(run_id, "submission")
-        if row["data"]["status"] in {"accepted", "proposed"} and not row["data"].get("finding_id")
+        if row["data"]["status"] == "proposed" and not row["data"].get("finding_id")
     ]
     if not submissions:
         return

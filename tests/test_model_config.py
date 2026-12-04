@@ -19,10 +19,10 @@ def test_missing_configuration_is_explicit_and_secret_safe(monkeypatch, tmp_path
 
 
 def test_valid_configuration_and_rejected_root(config):
-    config.validate_required()
+    config.validate_solve_required()
     config.ssh_user = "root"
     with pytest.raises(ForenbotError, match="unprivileged"):
-        config.validate_required()
+        config.validate_solve_required()
 
 
 @pytest.mark.parametrize(

@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from forenbot.config import Settings
@@ -22,11 +24,6 @@ def config(tmp_path):
         archive_password="fixture-password",
         forenotes_url="http://127.0.0.1:9001/mcp",
         forenotes_token="mcp-secret",
-        browser_username="fixture@example.test",
-        browser_password="fixture-password",
-        browser_encryption_key="ab" * 32,
-        browser_allowed_domains="127.0.0.1,localhost",
-        login_url="http://127.0.0.1/login",
     )
 
 
@@ -41,9 +38,15 @@ def store(tmp_path):
 def run_id(store, tmp_path):
     archive = tmp_path / "safe.zip"
     archive.write_bytes(b"fixture archive")
+    lab_info = tmp_path / "fixture-lab.json"
+    question = {"id": "q1", "prompt": "Which driver?", "format": "filename.sys"}
+    lab_info.write_text(
+        json.dumps({"title": "Fixture", "description": "Fixture", "questions": [question]})
+    )
     return store.create_run(
         {
-            "lab_url": "http://127.0.0.1/lab",
+            "local_mode": True,
+            "lab_info": str(lab_info),
             "evidence": str(archive),
             "case_name": "Demo",
             "case_id": "",

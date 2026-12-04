@@ -184,9 +184,9 @@ DEFINITIONS = {
     ),
     "observe": (Observation, "Record a verified observation with artifact and output citations."),
     "candidate": (Candidate, "Persist an evidence-supported candidate answer for a question."),
-    "submit": (
+    "propose_answer": (
         Submit,
-        "Submit a recorded candidate; requires support and enforces attempt limits.",
+        "Store an evidence-supported candidate answer locally for operator review.",
     ),
     "note": (
         Note,
@@ -196,21 +196,14 @@ DEFINITIONS = {
 }
 
 
-def tool_schemas(local_mode: bool = False, forenotes_enabled: bool = True) -> list[dict]:
+def tool_schemas(forenotes_enabled: bool = True) -> list[dict]:
     definitions = dict(DEFINITIONS)
     if not forenotes_enabled:
         definitions.pop("read_forenotes")
-    if local_mode:
-        definitions.pop("submit")
-        definitions["propose_answer"] = (
-            Submit,
-            "Store an evidence-supported candidate answer locally for operator review.",
+        definitions["note"] = (
+            Note,
+            "Store a supported hypothesis, timeline, entity, or draft finding locally.",
         )
-        if not forenotes_enabled:
-            definitions["note"] = (
-                Note,
-                "Store a supported hypothesis, timeline, entity, or draft finding locally.",
-            )
     return [
         {
             "type": "function",
@@ -265,18 +258,14 @@ class Actions:
         self.store, self.run_id = controller.store, controller.run_id
 
     def dispatch(self, name: str, raw: str) -> dict:
-        definitions = dict(DEFINITIONS)
-        if self.c.local_mode:
-            definitions.pop("submit")
-            definitions["propose_answer"] = (Submit, "")
-        if name not in definitions:
+        if name not in DEFINITIONS:
             raise ToolError("Unknown tool")
         try:
-            args = definitions[name][0].model_validate_json(raw)
+            args = DEFINITIONS[name][0].model_validate_json(raw)
         except ValidationError as exc:
             errors = [{"path": list(e["loc"]), "error": e["msg"]} for e in exc.errors()]
             raise ToolError("Malformed tool arguments: " + json.dumps(errors)) from exc
-        return getattr(self, "submit" if name == "propose_answer" else name)(args)
+        return getattr(self, name)(args)
 
     def journal(self, args: Journal) -> dict:
         if args.question_id not in self.c.questions:
@@ -487,92 +476,34 @@ class Actions:
         record_id = self.store.add(self.run_id, "candidate", args.model_dump())
         return {"candidate_id": record_id}
 
-    def submit(self, args: Submit) -> dict:
+    def propose_answer(self, args: Submit) -> dict:
         candidate = self.store.record(self.run_id, args.candidate_id, "candidate")["data"]
-        supported = self.supported(candidate["observation_ids"])
+        self.supported(candidate["observation_ids"])
         question_id = candidate["question_id"]
-        question = self.c.questions[question_id]
-        if self.c.local_mode:
-            previous = [
-                item
-                for item in self.store.records(self.run_id, "submission")
-                if item["data"]["question_id"] == question_id
-                and item["data"]["status"] == "proposed"
-            ]
-            if previous:
-                raise ToolError("A local answer is already proposed for this question")
-            submission_id = self.store.add(
-                self.run_id,
-                "submission",
-                {
-                    "candidate_id": args.candidate_id,
-                    "question_id": question_id,
-                    "answer": candidate["answer"],
-                    "reasoning": candidate["reasoning"],
-                    "observation_ids": candidate["observation_ids"],
-                    "status": "proposed",
-                    "finished": now(),
-                },
-            )
-            self.c.questions[question_id]["status"] = "proposed"
-            self.c.save_local_questions()
-            return {"submission_id": submission_id, "status": "proposed_locally"}
-        self.c.reconcile(self.c.browser.questions())
-        question = self.c.questions[question_id]
-        if question["status"] == "accepted":
-            return {"status": "accepted", "source": "website reconciliation"}
-        attempts = [
-            r
-            for r in self.store.records(self.run_id, "submission")
-            if r["data"]["question_id"] == question_id and r["data"]["status"] != "not_sent"
+        previous = [
+            item
+            for item in self.store.records(self.run_id, "submission")
+            if item["data"]["question_id"] == question_id
+            and item["data"]["status"] == "proposed"
         ]
-        if any(r["data"]["status"] == "submitting" for r in attempts):
-            raise Checkpoint("Previous submission has uncertain outcome; inspect the website")
-        if len(attempts) >= self.c.settings.max_submissions:
-            raise Checkpoint("Submission limit reached for question " + question_id)
-        if any(r["data"]["answer"].casefold() == candidate["answer"].casefold() for r in attempts):
-            raise ToolError("Duplicate answer prevented; review evidence rather than retry guesses")
-        rejected = [r for r in attempts if r["data"]["status"] == "rejected"]
-        if rejected:
-            cutoff = rejected[-1]["data"]["finished"]
-            if not any(
-                citation["command_created"] > cutoff
-                for obs in supported
-                for citation in obs["data"]["citations"]
-            ):
-                raise ToolError(
-                    "Rejected answer requires new analysis and a new supporting observation"
-                )
-        data = {
-            "candidate_id": args.candidate_id,
-            "question_id": question_id,
-            "answer": candidate["answer"],
-            "status": "submitting",
-            "baseline": {"status": question["status"], "feedback": question.get("feedback", "")},
-        }
-        submission_id = self.store.add(self.run_id, "submission", data)
-        try:
-            result = self.c.browser.submit(question_id, candidate["answer"])
-        except ToolError as exc:
-            self.store.replace(
-                self.run_id,
-                submission_id,
-                {
-                    **data,
-                    "status": "not_sent",
-                    "finished": now(),
-                    "reason": str(exc),
-                },
-            )
-            raise
-        data.update(status=result["status"], feedback=result["feedback"], finished=now())
-        self.store.replace(self.run_id, submission_id, data)
-        self.c.reconcile(self.c.browser.questions())
-        return {
-            "submission_id": submission_id,
-            "status": data["status"],
-            "feedback": data["feedback"],
-        }
+        if previous:
+            raise ToolError("A local answer is already proposed for this question")
+        submission_id = self.store.add(
+            self.run_id,
+            "submission",
+            {
+                "candidate_id": args.candidate_id,
+                "question_id": question_id,
+                "answer": candidate["answer"],
+                "reasoning": candidate["reasoning"],
+                "observation_ids": candidate["observation_ids"],
+                "status": "proposed",
+                "finished": now(),
+            },
+        )
+        self.c.questions[question_id]["status"] = "proposed"
+        self.c.save_questions()
+        return {"submission_id": submission_id, "status": "proposed_locally"}
 
     def note(self, args: Note) -> dict:
         observations = self.supported(args.observation_ids)
