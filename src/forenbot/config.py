@@ -34,7 +34,7 @@ class Settings(BaseSettings):
     command_timeout: int = Field(default=600, gt=0)
     max_archive_bytes: int = Field(default=8 * 1024**3, gt=0)
     max_archive_files: int = Field(default=100000, gt=0)
-    # Hashing a large disk image in place can take a long time.
+    # Hashing in-place evidence (on first citation) can take long for a large disk image.
     attach_timeout: int = Field(default=6 * 3600, gt=0)
     max_expansion_ratio: int = Field(default=1000, gt=0)
     max_output_bytes: int = Field(default=100 * 1024**2, gt=0)

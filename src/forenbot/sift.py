@@ -269,6 +269,23 @@ class Sift:
         store.artifact(run_id, "manifest.json", json.dumps(manifest))
         return manifest
 
+    def hash_files(self, store: Store, run_id: str, paths: list[str]) -> dict:
+        """Hash in-place evidence files on first use; returns {path: sha256}."""
+        directory = store.run_dir(run_id)
+        digests = self.json_request(
+            {"action": "hash", "run_id": run_id, "paths": paths},
+            directory,
+            "hash",
+            timeout=self.settings.attach_timeout,
+        )
+        local = directory / "manifest.json"
+        manifest = json.loads(local.read_text())
+        for item in manifest["files"]:
+            if item["path"] in digests:
+                item["sha256"] = digests[item["path"]]
+        store.artifact(run_id, "manifest.json", json.dumps(manifest))
+        return digests
+
     def execute(
         self,
         store: Store,

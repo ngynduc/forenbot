@@ -114,8 +114,8 @@ TOOLS: dict[str, tuple[type[BaseModel], str]] = {
         "Open evidence on SIFT and return a workspace_id. Give exactly one of: path (a disk "
         "image, memory image or folder already on SIFT, used in place read-only), "
         "remote_archive (ZIP on SIFT, extracted) or archive (local ZIP, uploaded and "
-        "extracted). Every file is hashed. Reopening the same source returns the existing "
-        "workspace.",
+        "extracted). Extracted files are hashed now; files used in place are hashed when "
+        "first cited. Reopening the same source returns the existing workspace.",
     ),
     "list_workspaces": (ListWorkspaces, "List evidence workspaces opened through this server."),
     "inventory": (
@@ -160,14 +160,19 @@ class Context:
     """The subset of the controller that Actions needs, bound to one workspace."""
 
     def __init__(self, server: "Server", run_id: str):
+        self.server = server
         self.settings = server.settings
         self.store = server.store
-        self.sift = server.sift_connected()
         self.run_id = run_id
         manifest = server.store.run_dir(run_id) / "manifest.json"
         if not manifest.exists():
             raise ToolError("Workspace evidence is not staged; call open_evidence again")
         self.manifest = json.loads(manifest.read_text())
+
+    @property
+    def sift(self) -> Sift:
+        # Connect only when a tool needs SIFT; reading stored output works offline.
+        return self.server.sift_connected()
 
     def remaining_command_time(self) -> int:
         return self.settings.command_timeout
@@ -286,8 +291,7 @@ class Server:
         return Actions(self.workspace(args.workspace_id)).decompile(args)
 
     def search_output(self, args: WSearchOutput) -> dict:
-        self.store.run(args.workspace_id)
-        return Actions(_Offline(self, args.workspace_id)).search_output(args)
+        return Actions(self.workspace(args.workspace_id)).search_output(args)
 
     def list_commands(self, args: WCommands) -> dict:
         self.store.run(args.workspace_id)
@@ -306,11 +310,7 @@ class Server:
         return {"total": len(rows), "items": rows[args.offset : args.offset + args.limit]}
 
     def verify_citation(self, args: WCitation) -> dict:
-        context = _Offline(self, args.workspace_id)
-        manifest = self.store.run_dir(args.workspace_id) / "manifest.json"
-        if not manifest.exists():
-            raise ToolError("Workspace evidence is not staged; call open_evidence again")
-        context.manifest = json.loads(manifest.read_text())
+        context = self.workspace(args.workspace_id)
         citation = Citation.model_validate(args.model_dump(exclude={"workspace_id"}))
         return {"verified": True, **Actions(context).cite(citation)}
 
@@ -390,14 +390,6 @@ class Server:
             if reply:
                 stdout.write(json.dumps(reply) + "\n")
                 stdout.flush()
-
-
-class _Offline:
-    """Context for tools that only read stored output; no SSH connection needed."""
-
-    def __init__(self, server: Server, run_id: str):
-        self.settings, self.store, self.run_id = server.settings, server.store, run_id
-        self.manifest: dict = {"files": []}
 
 
 class _RpcError(Exception):

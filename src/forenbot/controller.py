@@ -60,6 +60,12 @@ class Controller:
         suffix = "… [truncated]" if len(text) > limit else ""
         self.progress(f"{label}: {text[:limit]}{suffix}")
 
+    def artifact_locator(self, path: str) -> str:
+        source = self.manifest.get("source")
+        if source:
+            return f"sift:{source}" if self.manifest["kind"] == "file" else f"sift:{source}/{path}"
+        return f"sift:{self.settings.sift_root}/{self.run_id}/evidence/{path}"
+
     def remaining_command_time(self) -> int:
         remaining = (
             self.settings.max_seconds - self.previous_elapsed - (time.monotonic() - self.started)
@@ -216,7 +222,11 @@ class Controller:
                 if attached
                 else f"sift:{self.settings.sift_root}/{self.run_id}/archive.zip"
             ),
-            "hashes": {"sha256": self.manifest["archive_sha256"]},
+            "hashes": (
+                {"listing_sha256": self.manifest["archive_sha256"]}
+                if attached
+                else {"sha256": self.manifest["archive_sha256"]}
+            ),
             "sizeBytes": data.get("archive_size", 0),
             "metadata": {"localRunId": self.run_id, "fileCount": len(self.manifest["files"])},
         }
@@ -280,9 +290,7 @@ class Controller:
                     "title": artifact["path"],
                     "hashes": {"sha256": artifact["sha256"]},
                     "sizeBytes": artifact["size"],
-                    "sourceLocator": (
-                        f"sift:{self.settings.sift_root}/{self.run_id}/evidence/{artifact['path']}"
-                    ),
+                    "sourceLocator": self.artifact_locator(artifact["path"]),
                     "metadata": {"archiveSha256": self.manifest["archive_sha256"]},
                     **({"incidentId": self.incident_id} if self.incident_id else {}),
                 },

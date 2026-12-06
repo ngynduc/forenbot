@@ -40,12 +40,17 @@ def server(config, store, tmp_path, monkeypatch):
 
     def attach(store_, run_id, path):
         calls.append(("attach", path))
-        image = {**MANIFEST["files"][0], "path": "host.E01"}
+        image = {**MANIFEST["files"][0], "path": "host.E01", "sha256": None}
         manifest = {**MANIFEST, "kind": "file", "files": [image]}
         store_.artifact(run_id, "manifest.json", json.dumps(manifest))
         return manifest
 
+    def hash_files(store_, run_id, paths):
+        calls.append(("hash", paths))
+        return {path: "c" * 64 for path in paths}
+
     monkeypatch.setattr(sift, "attach", attach)
+    monkeypatch.setattr(sift, "hash_files", hash_files)
     monkeypatch.setattr(sift, "preflight", preflight)
     monkeypatch.setattr(sift, "prepare", prepare)
     monkeypatch.setattr(sift, "_request", request)
@@ -130,6 +135,21 @@ def test_disk_image_is_opened_in_place(server):
     assert opened["mode"] == "in place"
     assert ("attach", "/cases/host.E01") in server.calls
     assert opened["first_files"][0]["path"] == "host.E01"
+    workspace = opened["workspace_id"]
+    command_id = call(server, "run_command", workspace_id=workspace, command="fls host.E01")[
+        "structuredContent"
+    ]["command_id"]
+    cited = call(
+        server,
+        "verify_citation",
+        workspace_id=workspace,
+        artifact_path="host.E01",
+        record_or_offset="partition offset 2048, inode 1234",
+        command_id=command_id,
+        line=1,
+    )["structuredContent"]
+    assert cited["artifact_sha256"] == "c" * 64
+    assert ("hash", ["host.E01"]) in server.calls
     relative = call(server, "open_evidence", path="cases/host.E01")
     assert relative["isError"] and "absolute" in relative["content"][0]["text"]
 

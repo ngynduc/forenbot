@@ -107,11 +107,13 @@ plugins/dfir-investigator/scripts/print-prompt.sh > dfir-investigator.md
 
 - `path`: a disk image (E01, raw, split raw), memory image, PCAP or evidence
   folder already on SIFT. It is used in place: mounted read-only at
-  `/evidence`, every file hashed once, nothing copied. Reopening checks size
-  and modification time and refuses a changed source. Files are extracted from
-  an image into `/work` with The Sleuth Kit (`fls`, `icat`, `tsk_recover`).
-  Hashing a large image takes a while (up to `FORENBOT_ATTACH_TIMEOUT`
-  seconds, six hours by default); the SSH user needs read access to it.
+  `/evidence`, nothing copied, and opening only lists files with size and
+  modification time, so it is fast. A file is hashed (SHA-256) the first time a
+  citation names it, which for a large image takes a while (up to
+  `FORENBOT_ATTACH_TIMEOUT` seconds, six hours by default). Opening again or
+  citing refuses a file whose size or modification time changed. Files are
+  extracted from an image into `/work` with The Sleuth Kit (`fls`, `icat`,
+  `tsk_recover`). The SSH user needs read access to the evidence.
 - `remote_archive`: a ZIP on SIFT, copied into the workspace and extracted.
 - `archive`: a ZIP on your machine, uploaded and extracted.
  `forenbot mcp` serves one harness at a time per data

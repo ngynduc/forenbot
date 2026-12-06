@@ -212,8 +212,8 @@ def _attach_files(source: Path, max_files: int) -> tuple[list[tuple[str, Path]],
 def attach(case: Path, path_text: str, limits: dict) -> dict:
     """Use a file or folder that already exists on SIFT as read-only evidence, without copying.
 
-    Every regular file is hashed once. Reopening checks size and modification time, so a
-    changed source is refused instead of silently invalidating earlier citations.
+    Opening only lists files with size and modification time; a file is hashed the first
+    time it is cited (see hash_attached). Reopening refuses a source whose files changed.
     """
     source = Path(path_text)
     if not source.is_absolute() or ".." in source.parts or source == Path("/"):
@@ -239,37 +239,67 @@ def attach(case: Path, path_text: str, limits: dict) -> dict:
             raise ValueError("Workspace belongs to different evidence")
         recorded = {item["path"]: item for item in manifest["files"]}
         if set(recorded) != {name for name, _ in files}:
-            raise ValueError("Evidence inventory changed since it was hashed")
+            raise ValueError("Evidence inventory changed since it was opened")
         for name, path in files:
-            current = path.stat()
-            item = recorded[name]
-            if current.st_size != item["size"] or current.st_mtime_ns != item["mtime_ns"]:
-                raise ValueError(f"Evidence file changed since it was hashed: {name}")
+            _unchanged(path, recorded[name])
         return manifest
     entries = []
     for name, path in files:
-        before = path.stat()
-        digest = sha256(path)
-        after = path.stat()
-        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
-            raise ValueError(f"Evidence file changed while hashing: {name}")
+        current = path.stat()
         entries.append(
-            {"path": name, "size": after.st_size, "sha256": digest, "mtime_ns": after.st_mtime_ns}
+            {"path": name, "size": current.st_size, "sha256": None, "mtime_ns": current.st_mtime_ns}
         )
-    listing = json.dumps([[e["path"], e["sha256"]] for e in entries]).encode()
-    digest = hashlib.sha256(listing).hexdigest()
+    listing = json.dumps([[e["path"], e["size"], e["mtime_ns"]] for e in entries]).encode()
     manifest = {
         "source": str(source),
         "kind": "file" if source.is_file() else "directory",
-        "archive_sha256": digest,
+        # Identifies this listing (names, sizes, times); file contents are hashed lazily.
+        "archive_sha256": hashlib.sha256(listing).hexdigest(),
         "skipped_non_regular": skipped,
         "files": entries,
     }
     marker = case / "source.json"
     marker.write_text(json.dumps({"path": str(source)}))
     marker.chmod(0o400)
+    _write_manifest(case, manifest)
+    return manifest
+
+
+def _unchanged(path: Path, item: dict) -> None:
+    current = path.stat()
+    if current.st_size != item["size"] or current.st_mtime_ns != item["mtime_ns"]:
+        raise ValueError(f"Evidence file changed since it was opened: {item['path']}")
+
+
+def _write_manifest(case: Path, manifest: dict) -> None:
     temporary = case / "manifest.tmp"
+    if temporary.exists():
+        temporary.unlink()
     temporary.write_text(json.dumps(manifest))
     temporary.chmod(0o400)
-    temporary.rename(manifest_path)
-    return manifest
+    temporary.rename(case / "manifest.json")
+
+
+def hash_attached(case: Path, names: list[str]) -> dict:
+    """Hash attached evidence files on first use and record the digests in the manifest."""
+    source = attached_source(case)
+    if source is None:
+        raise ValueError("Workspace evidence was not attached in place")
+    manifest = json.loads((case / "manifest.json").read_text())
+    recorded = {item["path"]: item for item in manifest["files"]}
+    result = {}
+    for name in names:
+        item = recorded.get(name)
+        if item is None:
+            raise ValueError("Unknown evidence file")
+        path = source if manifest["kind"] == "file" else source / safe_name(name)
+        if path.is_symlink():
+            raise ValueError("Evidence contains an unexpected link")
+        _unchanged(path, item)
+        if item["sha256"] is None:
+            digest = sha256(path)
+            _unchanged(path, item)  # changed while hashing
+            item["sha256"] = digest
+        result[name] = item["sha256"]
+    _write_manifest(case, manifest)
+    return result

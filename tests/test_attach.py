@@ -3,7 +3,7 @@ import os
 
 import pytest
 
-from forenbot.remote.archive import attach, attached_source, sha256
+from forenbot.remote.archive import attach, attached_source, hash_attached, sha256
 from forenbot.remote.sandbox import sandbox_argv
 
 LIMITS = {"max_files": 10}
@@ -17,7 +17,7 @@ def root(tmp_path):
     return case
 
 
-def test_folder_is_hashed_in_place_and_links_are_skipped(root, tmp_path):
+def test_folder_is_listed_in_place_and_hashed_on_first_use(root, tmp_path):
     source = tmp_path / "triage"
     (source / "C" / "Windows").mkdir(parents=True)
     (source / "C" / "Windows" / "SYSTEM").write_bytes(b"regf")
@@ -27,15 +27,24 @@ def test_folder_is_hashed_in_place_and_links_are_skipped(root, tmp_path):
     assert manifest["kind"] == "directory" and manifest["skipped_non_regular"] == 1
     files = {item["path"]: item for item in manifest["files"]}
     assert set(files) == {"C/Windows/SYSTEM", "notes.txt"}
-    assert files["notes.txt"]["sha256"] == sha256(source / "notes.txt")
+    assert all(item["sha256"] is None for item in files.values())  # nothing read yet
     assert attached_source(root) == source
     assert not (root / "evidence").exists()  # nothing copied
-    assert attach(root, str(source), LIMITS) == manifest  # reopen reuses the hashes
+
+    digests = hash_attached(root, ["notes.txt"])
+    assert digests == {"notes.txt": sha256(source / "notes.txt")}
+    reopened = {item["path"]: item for item in attach(root, str(source), LIMITS)["files"]}
+    assert reopened["notes.txt"]["sha256"] == digests["notes.txt"]
+    assert reopened["C/Windows/SYSTEM"]["sha256"] is None
+    with pytest.raises(ValueError, match="Unknown evidence file"):
+        hash_attached(root, ["../outside"])
 
     (source / "notes.txt").write_text("tampered!")
     os.utime(source / "notes.txt", ns=(1, 1))
-    with pytest.raises(ValueError, match="changed since it was hashed"):
+    with pytest.raises(ValueError, match="changed since it was opened"):
         attach(root, str(source), LIMITS)
+    with pytest.raises(ValueError, match="changed since it was opened"):
+        hash_attached(root, ["notes.txt"])
 
 
 def test_single_disk_image_appears_by_name(root, tmp_path):
@@ -44,6 +53,7 @@ def test_single_disk_image_appears_by_name(root, tmp_path):
     manifest = attach(root, str(image), LIMITS)
     assert manifest["kind"] == "file"
     assert manifest["files"][0]["path"] == "host.E01"
+    assert hash_attached(root, ["host.E01"]) == {"host.E01": sha256(image)}
     argv = sandbox_argv(image, tmp_path)
     position = argv.index("/evidence/host.E01")
     assert argv[position - 4 : position + 3] == [

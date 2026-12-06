@@ -426,6 +426,10 @@ class Actions:
                 "Citation must reference an actual manifest artifact; use inventory to copy "
                 "the path (the /evidence/ prefix is optional)"
             )
+        if artifact.get("sha256") is None:
+            # Evidence used in place is hashed the first time it is cited.
+            digests = self.c.sift.hash_files(self.store, self.run_id, [artifact_path])
+            artifact["sha256"] = digests[artifact_path]
         try:
             command = self.store.record(self.run_id, citation.command_id, "command")
         except ToolError as exc:
