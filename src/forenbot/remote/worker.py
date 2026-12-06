@@ -8,7 +8,14 @@ import sys
 import tempfile
 from pathlib import Path
 
-from archive import extract, inspect_remote_source, stage_remote_source
+from archive import (
+    attach,
+    attached_source,
+    extract,
+    hash_attached,
+    inspect_remote_source,
+    stage_remote_source,
+)
 from sandbox import execute
 
 PROBE = r"""
@@ -98,6 +105,10 @@ def main() -> int:
     elif action == "stage_remote":
         stage_remote_source(request["path"], case, request["sha256"], request["limits"])
         print(json.dumps({"staged": True}))
+    elif action == "attach":
+        print(json.dumps(attach(case, request["path"], request["limits"])))
+    elif action == "hash":
+        print(json.dumps(hash_attached(case, request["paths"])))
     elif action == "extract":
         print(json.dumps(extract(case, request["password"], request["sha256"], request["limits"])))
     elif action == "execute":
@@ -114,7 +125,7 @@ def main() -> int:
             (workspace / script_name).write_text(request["script"])
             command = f"python3 /work/{script_name}"
         return execute(
-            case / "evidence",
+            attached_source(case) or case / "evidence",
             workspace,
             command,
             request["timeout"],

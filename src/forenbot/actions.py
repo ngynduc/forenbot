@@ -352,60 +352,7 @@ class Actions:
     def observe(self, args: Observation) -> dict:
         if args.question_id is not None and args.question_id not in self.c.questions:
             raise ToolError("Unknown question ID")
-        manifest = {f["path"]: f for f in self.c.manifest["files"]}
-        citations = []
-        for citation in args.citations:
-            artifact_path = citation.artifact_path
-            if artifact_path.startswith("/evidence/"):
-                artifact_path = artifact_path[len("/evidence/") :]
-            artifact_path = artifact_path.removeprefix("./")
-            artifact = manifest.get(artifact_path)
-            if not artifact:
-                suffix = "/" + artifact_path
-                matches = [item for path, item in manifest.items() if path.endswith(suffix)]
-                if len(matches) == 1:
-                    artifact = matches[0]
-                    artifact_path = artifact["path"]
-            if not artifact:
-                raise ToolError(
-                    "Citation must reference an actual manifest artifact; use inventory to copy "
-                    "the path (the /evidence/ prefix is optional)"
-                )
-            try:
-                command = self.store.record(self.run_id, citation.command_id, "command")
-            except ToolError as exc:
-                recent = [
-                    item["id"] for item in self.store.records(self.run_id, "command")[-5:]
-                ]
-                raise ToolError(
-                    "Unknown command ID; copy the exact command_id returned by analyze/python. "
-                    "Recent command IDs: " + ", ".join(recent)
-                ) from exc
-            # A non-zero exit (grep without match, broken pipe) still leaves verifiable output.
-            if command["data"]["status"] != "completed":
-                raise ToolError("Citations require a completed analysis command")
-            output = self.store.run_dir(self.run_id) / command["data"][citation.stream]
-            digest = sha256(output)
-            if digest != command["data"][citation.stream + "_sha256"]:
-                raise Checkpoint("Archived command output changed; provenance verification failed")
-            excerpt = resolve_excerpt(output, citation.excerpt, citation.line)
-            if excerpt is None:
-                raise ToolError(
-                    "Cited excerpt is not present in the recorded command output; call "
-                    "search_output with this exact command_id and cite its line number "
-                    "(line) or copy a contiguous literal substring without elisions"
-                )
-            citations.append(
-                {
-                    **citation.model_dump(exclude={"line"}),
-                    "excerpt": excerpt,
-                    "artifact_path": artifact_path,
-                    "artifact_sha256": artifact["sha256"],
-                    "output_sha256": digest,
-                    "output_reference": output.name,
-                    "command_created": command["created"],
-                }
-            )
+        citations = [self.cite(citation) for citation in args.citations]
         endpoints = {(entity.kind, entity.value) for entity in args.entities}
         if len(endpoints) != len(args.entities):
             raise ToolError("Specify each entity only once")
@@ -458,6 +405,61 @@ class Actions:
             **({"entities_dropped_not_in_excerpt": dropped} if dropped else {}),
             **({"relationships_dropped": edges_dropped} if edges_dropped else {}),
             **({"event_time_dropped_not_in_excerpt": True} if stamp and not event_time else {}),
+        }
+
+    def cite(self, citation: Citation) -> dict:
+        """Verify one citation against the manifest and archived output, or raise ToolError."""
+        manifest = {f["path"]: f for f in self.c.manifest["files"]}
+        artifact_path = citation.artifact_path
+        if artifact_path.startswith("/evidence/"):
+            artifact_path = artifact_path[len("/evidence/") :]
+        artifact_path = artifact_path.removeprefix("./")
+        artifact = manifest.get(artifact_path)
+        if not artifact:
+            suffix = "/" + artifact_path
+            matches = [item for path, item in manifest.items() if path.endswith(suffix)]
+            if len(matches) == 1:
+                artifact = matches[0]
+                artifact_path = artifact["path"]
+        if not artifact:
+            raise ToolError(
+                "Citation must reference an actual manifest artifact; use inventory to copy "
+                "the path (the /evidence/ prefix is optional)"
+            )
+        if artifact.get("sha256") is None:
+            # Evidence used in place is hashed the first time it is cited.
+            digests = self.c.sift.hash_files(self.store, self.run_id, [artifact_path])
+            artifact["sha256"] = digests[artifact_path]
+        try:
+            command = self.store.record(self.run_id, citation.command_id, "command")
+        except ToolError as exc:
+            recent = [item["id"] for item in self.store.records(self.run_id, "command")[-5:]]
+            raise ToolError(
+                "Unknown command ID; copy the exact command_id returned by analyze/python. "
+                "Recent command IDs: " + ", ".join(recent)
+            ) from exc
+        # A non-zero exit (grep without match, broken pipe) still leaves verifiable output.
+        if command["data"]["status"] != "completed":
+            raise ToolError("Citations require a completed analysis command")
+        output = self.store.run_dir(self.run_id) / command["data"][citation.stream]
+        digest = sha256(output)
+        if digest != command["data"][citation.stream + "_sha256"]:
+            raise Checkpoint("Archived command output changed; provenance verification failed")
+        excerpt = resolve_excerpt(output, citation.excerpt, citation.line)
+        if excerpt is None:
+            raise ToolError(
+                "Cited excerpt is not present in the recorded command output; call "
+                "search_output with this exact command_id and cite its line number "
+                "(line) or copy a contiguous literal substring without elisions"
+            )
+        return {
+            **citation.model_dump(exclude={"line"}),
+            "excerpt": excerpt,
+            "artifact_path": artifact_path,
+            "artifact_sha256": artifact["sha256"],
+            "output_sha256": digest,
+            "output_reference": output.name,
+            "command_created": command["created"],
         }
 
     def supported(self, ids: list[str]) -> list[dict]:

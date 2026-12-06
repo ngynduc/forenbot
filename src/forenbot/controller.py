@@ -60,6 +60,12 @@ class Controller:
         suffix = "… [truncated]" if len(text) > limit else ""
         self.progress(f"{label}: {text[:limit]}{suffix}")
 
+    def artifact_locator(self, path: str) -> str:
+        source = self.manifest.get("source")
+        if source:
+            return f"sift:{source}" if self.manifest["kind"] == "file" else f"sift:{source}/{path}"
+        return f"sift:{self.settings.sift_root}/{self.run_id}/evidence/{path}"
+
     def remaining_command_time(self) -> int:
         remaining = (
             self.settings.max_seconds - self.previous_elapsed - (time.monotonic() - self.started)
@@ -134,7 +140,9 @@ class Controller:
         versions = self.sift.preflight(self.store.run_dir(self.run_id))
         self.store.add(self.run_id, "preflight", versions)
         self.progress("Checking archive transfer, extraction, and evidence hashes")
-        if data.get("remote_evidence"):
+        if data.get("evidence_path"):
+            self.manifest = self.sift.attach(self.store, self.run_id, data["evidence_path"])
+        elif data.get("remote_evidence"):
             self.manifest = self.sift.prepare_remote(
                 self.store, self.run_id, data["remote_evidence"]
             )
@@ -194,13 +202,31 @@ class Controller:
             },
         )
         self.remote_run_id = started["id"]
-        source = data.get("remote_evidence") or data.get("evidence") or "evidence.zip"
+        source = (
+            data.get("evidence_path")
+            or data.get("remote_evidence")
+            or data.get("evidence")
+            or "evidence.zip"
+        )
+        attached = bool(data.get("evidence_path"))
         archive_payload = {
             "runId": self.remote_run_id,
-            "evidenceType": "archive",
+            "evidenceType": (
+                ("disk_image" if self.manifest.get("kind") == "file" else "evidence_folder")
+                if attached
+                else "archive"
+            ),
             "title": Path(source).name,
-            "sourceLocator": f"sift:{self.settings.sift_root}/{self.run_id}/archive.zip",
-            "hashes": {"sha256": self.manifest["archive_sha256"]},
+            "sourceLocator": (
+                f"sift:{source}"
+                if attached
+                else f"sift:{self.settings.sift_root}/{self.run_id}/archive.zip"
+            ),
+            "hashes": (
+                {"listing_sha256": self.manifest["archive_sha256"]}
+                if attached
+                else {"sha256": self.manifest["archive_sha256"]}
+            ),
             "sizeBytes": data.get("archive_size", 0),
             "metadata": {"localRunId": self.run_id, "fileCount": len(self.manifest["files"])},
         }
@@ -264,9 +290,7 @@ class Controller:
                     "title": artifact["path"],
                     "hashes": {"sha256": artifact["sha256"]},
                     "sizeBytes": artifact["size"],
-                    "sourceLocator": (
-                        f"sift:{self.settings.sift_root}/{self.run_id}/evidence/{artifact['path']}"
-                    ),
+                    "sourceLocator": self.artifact_locator(artifact["path"]),
                     "metadata": {"archiveSha256": self.manifest["archive_sha256"]},
                     **({"incidentId": self.incident_id} if self.incident_id else {}),
                 },

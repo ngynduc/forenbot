@@ -158,7 +158,12 @@ def test_model_receives_packaged_skills_parser_inventory_and_remote_memory(case)
     class CaptureModel:
         def complete(self, messages, tools, choice):
             system = messages[0]["content"]
-            for skill in ("sift-triage", "sift-windows", "sift-static-files", "forenotes-casebook"):
+            for skill in (
+                "dfir-investigation",
+                "windows-artifacts",
+                "file-triage",
+                "malware-reverse-engineering",
+            ):
                 assert f"name: {skill}" in system
             state = json.loads(messages[1]["content"].split("\n", 1)[1])
             assert state["sift_tools"] == {"event_logs": ["Evtx"]}

@@ -4,6 +4,15 @@ Python CLI for evidence-backed forensic lab investigations on a dedicated SIFT
 VM. It stores proposed answers and their provenance for manual review, and syncs
 investigation records to Forenotes.
 
+## Use the skills from any AI harness
+
+The investigation skills live in [plugins/dfir-investigator](plugins/dfir-investigator):
+a harness-agnostic plugin (Agent Skills / Agent Plugins format, plus Claude Code
+and Gemini CLI manifests). The plugin also declares `forenbot mcp`, a stdio MCP
+server that gives any harness Forenbot's SIFT sandbox tools: the agent runs on
+your machine and analyses evidence on SIFT over SSH. `forenbot solve` loads the
+same skills and drives the model itself.
+
 ## Setup
 
 Requires Linux, Python 3.11+ and `uv` on the controller, and a SIFT VM reached
@@ -19,10 +28,12 @@ chmod 600 .env
 cp examples/lab-info.example.json lab-info.json
 # Paste the complete scenario and questions into lab-info.json.
 uv run forenbot doctor
-uv run forenbot solve --lab-info ./lab-info.json --evidence ./BYOVD-Hive0163.zip
+uv run forenbot solve --lab-info ./lab-info.json --evidence ./evidence.zip
 # Or use an archive that is already on SIFT:
 uv run forenbot solve --lab-info ./lab-info.json \
-  --remote-evidence /cases/BYOVD-Hive0163/BYOVD-Hive0163.zip
+  --remote-evidence /cases/case01/evidence.zip
+# Or a disk image, memory image or folder on SIFT, used in place (read-only, not copied):
+uv run forenbot solve --lab-info ./lab-info.json --evidence-path /cases/host01/disk.E01
 uv run forenbot status
 uv run forenbot trace RUN_ID --limit 100
 uv run forenbot answers RUN_ID

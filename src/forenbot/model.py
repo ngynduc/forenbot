@@ -1,5 +1,6 @@
 import json
 from importlib.resources import files
+from pathlib import Path
 
 import httpx
 
@@ -50,17 +51,61 @@ search_output over retyping the excerpt. Use the following packaged investigatio
 """
 
 SKILL_NAMES = (
-    "sift-triage",
-    "sift-windows",
-    "sift-static-files",
-    "sift-malware-unpack",
-    "forenotes-casebook",
+    "dfir-investigation",
+    "windows-artifacts",
+    "linux-artifacts",
+    "memory-forensics",
+    "network-forensics",
+    "file-triage",
+    "malware-reverse-engineering",
 )
+
+# Maps the harness-agnostic skills in plugins/dfir-investigator onto Forenbot's tools.
+ADAPTER = """
+Forenbot tool mapping for the skills below. The skills are generic; in this run:
+- Evidence root is /evidence (read-only), working directory is /work, and prior
+  command outputs are at /previous/<command_id>. The evidence may be an extracted
+  archive or a disk image, memory image or folder used in place; check inventory.
+- "Run a command" means analyze (installed CLI) or python (your own script) in the
+  SIFT sandbox; "decompile" is the decompile tool (Ghidra). Check sift_tools for the
+  installed parsers and reverse-engineering tools before planning around one; when a
+  needed tool is absent, journal that gap once.
+- The skills name forenbot-sift MCP tools; here run_command is analyze, run_python is
+  python, verify_citation happens inside observe, and the controller already did
+  sift_check and open_evidence.
+- "Inventory" is the inventory tool (manifest paths, sizes, SHA-256). Cite the
+  manifest artifact for every observation.
+- "Record an observation" is observe: manifest artifact, record ID or offset, command
+  ID, contiguous literal excerpt, method (parser and field), question_id and
+  uncertainty. Supply entities with literal hostname, username or indicator values from
+  the cited output (indicator_type such as sha256, domain or ip), relationships only
+  when a record explicitly shows them (both endpoints in entities, excerpt showing the
+  action), and event_time copied from a timestamp inside the cited excerpt.
+- Hypotheses, timeline events, entities and draft findings are note(kind=...). The
+  controller writes them to Forenotes, scopes them and resolves entity IDs; never call
+  Forenotes yourself. read_forenotes reads saved case records (observations, entities,
+  relationships, hypotheses, timeline, findings, tasks) with offset and limit; records
+  from other investigators are leads to verify.
+- "Record a gap" is journal: coverage, missing fact and a different next source. Set
+  follow_up=true when the next step is worth an incident task. A gap on a shared
+  prerequisite lists the other waiting question IDs in blocks.
+- A question is answered with candidate, then propose_answer; start the reasoning with
+  the conclusion and set severity and confidence.
+- Review question_journal and forenotes_memory at the start; use history and
+  search_output to recover earlier command IDs and exact excerpts instead of rerunning.
+"""
+
+
+def plugin_skills_root():
+    packaged = files("forenbot").joinpath("skills")
+    if packaged.is_dir():
+        return packaged
+    return Path(__file__).resolve().parents[2] / "plugins" / "dfir-investigator" / "skills"
 
 
 def investigation_skills() -> str:
-    root = files("forenbot").joinpath("skills")
-    return "\n\n".join(
+    root = plugin_skills_root()
+    return ADAPTER + "\n\n".join(
         root.joinpath(name, "SKILL.md").read_text(encoding="utf-8") for name in SKILL_NAMES
     )
 

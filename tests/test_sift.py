@@ -169,3 +169,36 @@ def test_missing_parser_is_reported_before_investigation(config, tmp_path, monke
     )
     with pytest.raises(Checkpoint, match="prefetch"):
         sift.preflight(tmp_path)
+
+
+@pytest.mark.sandbox
+def test_attached_disk_image_is_read_only_inside_the_sandbox(sandbox_paths, tmp_path):
+    _, output = sandbox_paths
+    image = tmp_path / "host.raw"
+    image.write_bytes(b"\x00" * 512)
+    script = r"""
+import json, pathlib
+image = pathlib.Path('/evidence/host.raw')
+try:
+    image.write_bytes(b'x')
+    readonly = False
+except OSError:
+    readonly = True
+try:
+    pathlib.Path('/evidence/new').write_text('x')
+    created = True
+except OSError:
+    created = False
+print(json.dumps({"size": image.stat().st_size, "readonly": readonly, "created": created,
+                  "listing": sorted(p.name for p in pathlib.Path('/evidence').iterdir())}))
+"""
+    (output / "probe.py").write_text(script)
+    result = subprocess.run(
+        sandbox.sandbox_argv(image, output) + ["python3", "/work/probe.py"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    data = json.loads(result.stdout)
+    assert data == {"size": 512, "readonly": True, "created": False, "listing": ["host.raw"]}
+    assert image.read_bytes() == b"\x00" * 512

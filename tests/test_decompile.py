@@ -1,4 +1,5 @@
 from importlib.resources import files
+from pathlib import Path
 
 from forenbot.actions import Actions, Decompile
 from forenbot.model import SYSTEM, investigation_skills
@@ -29,7 +30,11 @@ def test_decompile_builds_script_with_quoted_inputs():
 
 
 def test_prompt_carries_no_answers_from_a_solved_lab():
-    prompt = (SYSTEM + investigation_skills()).lower()
+    plugin = Path(__file__).resolve().parents[1] / "plugins" / "dfir-investigator"
+    shipped = "".join(
+        path.read_text(encoding="utf-8") for path in sorted(plugin.rglob("*")) if path.is_file()
+    )
+    prompt = (SYSTEM + investigation_skills() + shipped).lower()
     for literal in ("rstrtmgr", "systemfunction036", "406d1388", "nt3rlock", "chc_hash",
                     "ransom", ".onion", "hive0163", "byovd", "78 9c"):
         assert literal not in prompt, literal

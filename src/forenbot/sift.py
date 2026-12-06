@@ -246,6 +246,46 @@ class Sift:
         store.artifact(run_id, "manifest.json", json.dumps(manifest))
         return manifest
 
+    def attach(self, store: Store, run_id: str, remote_path: str) -> dict:
+        """Use a file or folder already on SIFT in place (read-only, hashed, not copied)."""
+        directory = store.run_dir(run_id)
+        manifest = self.json_request(
+            {
+                "action": "attach",
+                "run_id": run_id,
+                "path": remote_path,
+                "limits": {"max_files": self.settings.max_archive_files},
+            },
+            directory,
+            "attach",
+            timeout=self.settings.attach_timeout,
+        )
+        data = store.run(run_id)["data"]
+        if data.get("archive_sha256") and data["archive_sha256"] != manifest["archive_sha256"]:
+            raise Checkpoint("Evidence on SIFT changed since the run started")
+        data["archive_sha256"] = manifest["archive_sha256"]
+        data["archive_size"] = sum(item["size"] for item in manifest["files"])
+        store.update_run(run_id, data=data)
+        store.artifact(run_id, "manifest.json", json.dumps(manifest))
+        return manifest
+
+    def hash_files(self, store: Store, run_id: str, paths: list[str]) -> dict:
+        """Hash in-place evidence files on first use; returns {path: sha256}."""
+        directory = store.run_dir(run_id)
+        digests = self.json_request(
+            {"action": "hash", "run_id": run_id, "paths": paths},
+            directory,
+            "hash",
+            timeout=self.settings.attach_timeout,
+        )
+        local = directory / "manifest.json"
+        manifest = json.loads(local.read_text())
+        for item in manifest["files"]:
+            if item["path"] in digests:
+                item["sha256"] = digests[item["path"]]
+        store.artifact(run_id, "manifest.json", json.dumps(manifest))
+        return digests
+
     def execute(
         self,
         store: Store,
