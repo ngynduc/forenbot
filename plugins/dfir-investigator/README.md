@@ -132,6 +132,16 @@ directory.
 | `list_commands` | Earlier commands in a workspace. |
 | `verify_citation` | Prove an excerpt is in a command's output and the artifact is in the manifest. |
 
+## Keep notes in Forenotes without reminders
+
+Harnesses follow project instructions more reliably than skills they may or
+may not load. Put [CLAUDE.md](CLAUDE.md) (Claude Code) or the identical
+[AGENTS.md](AGENTS.md) (Codex, Cursor, Copilot and others) in the folder you
+run the investigation from. Gemini CLI loads `AGENTS.md` from the extension
+automatically. They tell the agent to record observations and entities as it
+goes, to keep one finding per question, to link entities once you confirm a
+finding, and to re-read the case before each new direction.
+
 ## Connect Forenotes (optional)
 
 `forenotes-casebook` needs the Forenotes MCP server; without it the skills keep

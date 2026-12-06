@@ -38,3 +38,8 @@ def test_prompt_carries_no_answers_from_a_solved_lab():
     for literal in ("rstrtmgr", "systemfunction036", "406d1388", "nt3rlock", "chc_hash",
                     "ransom", ".onion", "hive0163", "byovd", "78 9c"):
         assert literal not in prompt, literal
+
+
+def test_claude_md_and_agents_md_stay_identical():
+    plugin = Path(__file__).resolve().parents[1] / "plugins" / "dfir-investigator"
+    assert (plugin / "CLAUDE.md").read_text() == (plugin / "AGENTS.md").read_text()

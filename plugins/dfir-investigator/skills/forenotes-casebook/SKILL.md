@@ -22,6 +22,11 @@ are available, keep the same structure in a local `casebook.md` instead.
 
 Never invent IDs. Use only IDs returned by the server.
 
+Come back to these reads during the work, not only at the start: before
+choosing the next step, after a dead end, and every few commands. The recorded
+observations, hypotheses and tasks show what is settled and what was already
+ruled out, which is what keeps the investigation from drifting.
+
 ## Write the provenance chain
 
 Every write takes an `idempotencyKey`. Build it from stable parts (for example
@@ -38,17 +43,25 @@ duplicate.
    it and saying how to confirm or refute it.
 5. `add_timeline_event` for a dated event, using the timestamp shown in the
    cited excerpt (normalised to UTC, original kept in the text).
-6. `create_entity` for hosts, accounts and indicators taken literally from
-   cited output (set the specific indicator type: sha256, domain, ip, url,
-   file path ...). `link_entities` only when a record explicitly shows the
+6. `create_entity` as soon as a host, account or indicator turns up, taken
+   literally from cited output (set the specific indicator type: sha256,
+   domain, ip, url, file path ...). `link_entities` only when a record explicitly shows the
    relationship, such as a logon event naming both a host and an account; a
    list of unrelated names is not a relationship.
 7. `create_task` for a gap worth handing to another investigator: what is
    missing, what was covered, the next source to try.
-8. `create_draft_finding` once observations answer a question: conclusion
-   first, then reasoning, with `severity` and `confidence`. Findings stay
-   drafts; a human confirms them.
-9. `complete_investigation_run` when you stop, with a summary of answers,
+8. One question, one finding. `create_draft_finding` once observations
+   answer a question: title `<question> — <answer>`, conclusion first, then
+   reasoning, with `severity` and `confidence`. If that question already has a
+   finding, `update_draft_finding` instead. Findings stay drafts; a human
+   confirms them.
+9. When a finding is confirmed (the user says so, or `get_findings` shows
+   `status: confirmed`), `link_entities` from the finding (`sourceType`
+   `finding`) to each system, account and indicator entity in its supporting
+   observations: `observed_on` for hosts, `used_account` for accounts,
+   `contains_ioc` for the indicator that is the answer, `references` for other
+   indicators. Never link an unconfirmed finding. Links need an active run.
+10. `complete_investigation_run` when you stop, with a summary of answers,
    open gaps and failed approaches.
 
 Corrections go through the matching `update_*` tool; Forenotes keeps the
