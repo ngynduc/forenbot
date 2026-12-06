@@ -27,6 +27,10 @@ for manual review and never sent to a website.
 This enforces provenance, not semantic truth: the operator still checks each
 local answer against the lab site.
 
+The model's skills come from `plugins/dfir-investigator/skills` (shipped in the
+wheel as `forenbot/skills`). They are generic; `model.ADAPTER` maps them to
+Forenbot's tools and paths.
+
 The `decompile` tool runs `ghidra_decompile.py` (pyghidra) in the same sandbox,
 so its output is a citable command record. `timeline` backs `sync-timeline`, and
 `render` formats text for the Forenotes view.

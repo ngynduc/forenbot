@@ -1,0 +1,6 @@
+{
+  "name": "dfir-investigator",
+  "version": "0.1.0",
+  "description": "Evidence-first DFIR skills: investigation method, host, memory and network artifacts, file triage, malware reverse engineering, Forenotes case recording.",
+  "contextFileName": "AGENTS.md"
+}

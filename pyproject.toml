@@ -34,8 +34,11 @@ target-version = "py311"
 select = ["E", "F", "I", "UP", "B"]
 
 [tool.hatch.build]
-include = ["src/forenbot", "README.md", "docs", "examples", ".env.example"]
+include = ["src/forenbot", "plugins", "README.md", "docs", "examples", ".env.example"]
 exclude = ["*.zip", ".env", ".forenbot", "artifacts"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/forenbot"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"plugins/dfir-investigator/skills" = "forenbot/skills"

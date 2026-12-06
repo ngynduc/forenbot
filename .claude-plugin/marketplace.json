@@ -1,0 +1,11 @@
+{
+  "name": "forenbot",
+  "owner": { "name": "ngynduc", "url": "https://github.com/ngynduc" },
+  "plugins": [
+    {
+      "name": "dfir-investigator",
+      "source": "./plugins/dfir-investigator",
+      "description": "Evidence-first digital forensics and incident response skills with optional Forenotes case recording."
+    }
+  ]
+}

@@ -4,6 +4,13 @@ Python CLI for evidence-backed forensic lab investigations on a dedicated SIFT
 VM. It stores proposed answers and their provenance for manual review, and syncs
 investigation records to Forenotes.
 
+## Use the skills from any AI harness
+
+The investigation skills live in [plugins/dfir-investigator](plugins/dfir-investigator):
+a harness-agnostic plugin (Agent Skills / Agent Plugins format, plus Claude Code
+and Gemini CLI manifests) that works without Forenbot. Forenbot loads the same
+skills and adds a tool mapping, its sandbox and citation checks.
+
 ## Setup
 
 Requires Linux, Python 3.11+ and `uv` on the controller, and a SIFT VM reached

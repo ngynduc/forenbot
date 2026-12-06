@@ -1,0 +1,9 @@
+{
+  "name": "dfir-investigator",
+  "version": "0.1.0",
+  "description": "Evidence-first digital forensics and incident response skills: investigation method, Windows, Linux, memory and network artifacts, file triage, malware reverse engineering, and Forenotes case recording.",
+  "author": { "name": "ngynduc", "url": "https://github.com/ngynduc" },
+  "homepage": "https://github.com/ngynduc/forenbot/tree/main/plugins/dfir-investigator",
+  "repository": "https://github.com/ngynduc/forenbot",
+  "keywords": ["dfir", "forensics", "incident-response", "malware", "reverse-engineering", "forenotes"]
+}
