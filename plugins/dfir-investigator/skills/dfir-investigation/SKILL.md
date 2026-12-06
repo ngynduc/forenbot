@@ -23,6 +23,17 @@ toolset.
 - Never guess or brute-force an answer. A tool exiting 0 means it ran, not that
   its output is true.
 
+## Where analysis runs
+
+When the `forenbot-sift` MCP tools are available, run every analysis step through
+them instead of a local shell: `sift_check`, then `open_evidence` for a
+`workspace_id`, then `inventory`, `run_command`, `run_python`, `decompile` and
+`search_output`. They execute on a SIFT workstation in a network-less sandbox
+with read-only evidence at `/evidence` and a working directory at `/work`, and
+they keep every output for citation. Check each citation with `verify_citation`
+before recording it. Without those tools, use whatever command execution the
+harness provides and follow the same rules by hand.
+
 ## Loop
 
 1. **Frame the question.** Restate the single fact you need (an account, a

@@ -17,10 +17,21 @@ tied to Forenbot, SIFT, a particular lab or a particular model.
 | `malware-reverse-engineering` | Unpacking, decompiling and configuration extraction. |
 | `forenotes-casebook` | Recording a provenance chain in [Forenotes](https://github.com/ngynduc/forenotes) over MCP. |
 
-The skills describe what to do, not which tool API to call, so the harness only
-needs a way to run commands on the analysis host. Forensic tools themselves
-(The Sleuth Kit, python-evtx, regipy, Volatility 3, tshark, Ghidra ...) are not
-bundled; a SIFT workstation or REMnux has most of them.
+The skills describe what to do, not which tool API to call. Analysis can run
+in two ways:
+
+- **Remote SIFT (recommended).** The plugin declares the `forenbot-sift` MCP
+  server. The agent runs on your machine and reaches a SIFT workstation over
+  SSH. Commands run there in a network-less Bubblewrap sandbox with read-only
+  evidence, every output is stored on your machine, and `verify_citation`
+  checks each cited excerpt against it. Model keys and the Forenotes token never
+  touch the SIFT VM. See [Set up remote SIFT](#set-up-remote-sift).
+- **Local shell.** Without that server the agent uses the harness's own command
+  execution, wherever the harness runs. The rules still apply, but nothing
+  enforces them.
+
+Forensic tools (The Sleuth Kit, python-evtx, regipy, Volatility 3, tshark,
+Ghidra ...) are not bundled; SIFT has most of them.
 
 ## Install
 
@@ -50,6 +61,10 @@ plugins/dfir-investigator/scripts/install-skills.sh            # ~/.agents/skill
 plugins/dfir-investigator/scripts/install-skills.sh .agents/skills   # one repository only
 ```
 
+These two routes do not register the MCP server. Add it with the harness's own
+command, for example `codex mcp add forenbot-sift -- forenbot mcp`, or as a stdio
+server with command `forenbot` and argument `mcp`.
+
 ### Harnesses without skill support
 
 Use the whole set as a system prompt or context file:
@@ -57,6 +72,53 @@ Use the whole set as a system prompt or context file:
 ```bash
 plugins/dfir-investigator/scripts/print-prompt.sh > dfir-investigator.md
 ```
+
+## Set up remote SIFT
+
+1. Prepare SIFT as in [Forenbot setup](../../docs/setup.md#sift-tools): an
+   unprivileged account with key-based SSH, Bubblewrap and the parsers.
+2. Install Forenbot on the machine that runs your agent harness, so that
+   `forenbot` is on `PATH`:
+
+   ```bash
+   uv tool install git+https://github.com/ngynduc/forenbot
+   ```
+
+3. Write `~/.config/forenbot/env` (mode 600). Verify the SSH host key out of
+   band before adding it to `known_hosts`.
+
+   ```env
+   FORENBOT_SSH_HOST=sift.lab.internal
+   FORENBOT_SSH_USER=analyst
+   FORENBOT_SSH_KEY=~/.ssh/sift_ed25519
+   FORENBOT_SSH_KNOWN_HOSTS=~/.ssh/known_hosts
+   # Only for password-protected evidence archives:
+   FORENBOT_ARCHIVE_PASSWORD=
+   ```
+
+   Workspaces and command outputs are kept in `~/.local/share/forenbot` unless
+   `FORENBOT_DATA_DIR` says otherwise.
+
+4. Install the plugin (above). The harness starts `forenbot mcp` itself. Ask
+   the agent to run `sift_check`; it reports the sandbox checks and the
+   installed parser families.
+
+Evidence is opened as a ZIP archive, either from your machine (uploaded) or
+already on SIFT. `forenbot mcp` serves one harness at a time per data
+directory, and it does not run alongside `forenbot solve` on the same data
+directory.
+
+| Tool | Purpose |
+| --- | --- |
+| `sift_check` | Connect, verify sandbox isolation, list parsers. |
+| `open_evidence` | Stage, extract and hash an archive; returns `workspace_id`. |
+| `list_workspaces` | Workspaces opened earlier. |
+| `inventory` | Evidence paths, sizes, SHA-256. |
+| `run_command` / `run_python` | Sandboxed analysis; returns `command_id` and bounded excerpts. |
+| `decompile` | Ghidra decompilation in the sandbox. |
+| `search_output` | Search a command's complete stored output. |
+| `list_commands` | Earlier commands in a workspace. |
+| `verify_citation` | Prove an excerpt is in a command's output and the artifact is in the manifest. |
 
 ## Connect Forenotes (optional)
 
@@ -88,10 +150,12 @@ Other clients take the JSON form from the Forenotes MCP guide.
 ## Safety
 
 The skills tell the agent to keep evidence read-only, treat evidence content as
-untrusted, never run samples natively and never contact indicators. A plugin
-cannot enforce that: run the agent on an isolated analysis host, mount evidence
-read-only and restrict its network. [Forenbot](../../README.md) is one harness
-that enforces these rules with a sandbox and citation checks.
+untrusted, never run samples natively and never contact indicators. Through
+`forenbot-sift` the sandbox enforces the first three. A harness can still run
+commands in its own shell on your machine, so keep evidence off that machine
+and restrict the harness's own shell where it allows. For a fully automated
+run, `forenbot solve` drives the model itself with the same sandbox and stricter
+checks.
 
 ## Writing or changing a skill
 

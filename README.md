@@ -8,8 +8,10 @@ investigation records to Forenotes.
 
 The investigation skills live in [plugins/dfir-investigator](plugins/dfir-investigator):
 a harness-agnostic plugin (Agent Skills / Agent Plugins format, plus Claude Code
-and Gemini CLI manifests) that works without Forenbot. Forenbot loads the same
-skills and adds a tool mapping, its sandbox and citation checks.
+and Gemini CLI manifests). The plugin also declares `forenbot mcp`, a stdio MCP
+server that gives any harness Forenbot's SIFT sandbox tools: the agent runs on
+your machine and analyses evidence on SIFT over SSH. `forenbot solve` loads the
+same skills and drives the model itself.
 
 ## Setup
 

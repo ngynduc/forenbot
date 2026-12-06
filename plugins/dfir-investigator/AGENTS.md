@@ -6,6 +6,9 @@ skills build on. If your harness cannot load skills, read
 `skills/dfir-investigation/SKILL.md` and then the skill that matches the
 evidence.
 
+When the `forenbot-sift` MCP server is connected, run all analysis through its
+tools (sandboxed on a SIFT workstation) rather than a local shell.
+
 Non-negotiable rules:
 
 - Evidence is read-only. Work on copies in a separate working directory.

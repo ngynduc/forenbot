@@ -69,6 +69,9 @@ Forenbot tool mapping for the skills below. The skills are generic; in this run:
   SIFT sandbox; "decompile" is the decompile tool (Ghidra). Check sift_tools for the
   installed parsers and reverse-engineering tools before planning around one; when a
   needed tool is absent, journal that gap once.
+- The skills name forenbot-sift MCP tools; here run_command is analyze, run_python is
+  python, verify_citation happens inside observe, and the controller already did
+  sift_check and open_evidence.
 - "Inventory" is the inventory tool (manifest paths, sizes, SHA-256). Cite the
   manifest artifact for every observation.
 - "Record an observation" is observe: manifest artifact, record ID or offset, command

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "forenbot-sift": {
+      "command": "forenbot",
+      "args": ["mcp"]
+    }
+  }
+}

@@ -52,15 +52,14 @@ class Settings(BaseSettings):
         return value.rstrip("/")
 
     def validate_local_required(self) -> None:
-        required = (
-            "model_base_url",
-            "model_name",
-            "model_api_key",
-            "ssh_host",
-            "ssh_user",
-            "ssh_key",
-            "archive_password",
+        self.validate_sift_required(
+            ("model_base_url", "model_name", "model_api_key", "archive_password")
         )
+        validate_url(self.model_base_url)
+
+    def validate_sift_required(self, extra: tuple[str, ...] = ()) -> None:
+        """Settings needed to reach SIFT; the MCP server needs nothing else."""
+        required = ("ssh_host", "ssh_user", "ssh_key") + extra
         missing = []
         for name in required:
             value = getattr(self, name)
@@ -75,7 +74,6 @@ class Settings(BaseSettings):
         for name in ("ssh_key", "ssh_known_hosts"):
             if not Path(getattr(self, name)).expanduser().is_file():
                 raise ForenbotError(f"FORENBOT_{name.upper()} must name an existing file")
-        validate_url(self.model_base_url)
 
     def validate_solve_required(self) -> None:
         self.validate_local_required()

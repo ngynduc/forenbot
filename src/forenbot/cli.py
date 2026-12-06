@@ -77,6 +77,34 @@ def doctor():
                 service.close()
 
 
+@app.command()
+def mcp(
+    env_file: Annotated[
+        Path | None,
+        typer.Option(help="Settings file; default ~/.config/forenbot/env, then ./.env."),
+    ] = None,
+):
+    """Serve the SIFT sandbox tools over MCP (stdio) for any agent harness."""
+    os.umask(0o077)
+    errors = Console(stderr=True, markup=False)
+    files = (env_file,) if env_file else (Path("~/.config/forenbot/env").expanduser(), ".env")
+    try:
+        config = Settings(_env_file=files)
+        if "FORENBOT_DATA_DIR" not in os.environ and config.data_dir == Path(".forenbot"):
+            config.data_dir = Path("~/.local/share/forenbot").expanduser()
+        config.validate_sift_required()
+        from forenbot.mcp_server import serve
+
+        serve(config)
+    except ValidationError as exc:
+        fields = ", ".join(".".join(map(str, e["loc"])) for e in exc.errors())
+        errors.print("Invalid configuration fields: " + fields)
+        raise typer.Exit(2) from None
+    except ForenbotError as exc:
+        errors.print(str(exc))
+        raise typer.Exit(2) from None
+
+
 def execute(config: Settings, store: Store, run_id: str) -> None:
     try:
         with store.lock():
@@ -330,7 +358,9 @@ def status():
             table.add_row(
                 row["id"],
                 (
-                    "manual+Forenotes"
+                    "mcp-workspace"
+                    if row["data"].get("mcp")
+                    else "manual+Forenotes"
                     if row["data"].get("forenotes_enabled", True)
                     else "manual-local"
                 ),
