@@ -181,3 +181,95 @@ def extract(case: Path, password: str, expected_hash: str, limits: dict) -> dict
                 Path(directory).chmod(0o700)
             shutil.rmtree(staging)
         raise
+
+
+def attached_source(case: Path) -> Path | None:
+    """The in-place evidence path for a case opened with attach, or None for an archive case."""
+    marker = case / "source.json"
+    if not marker.exists():
+        return None
+    return Path(json.loads(marker.read_text())["path"])
+
+
+def _attach_files(source: Path, max_files: int) -> tuple[list[tuple[str, Path]], int]:
+    if source.is_file():
+        return [(source.name, source)], 0
+    files, skipped = [], 0
+    for directory, subdirectories, names in os.walk(source, followlinks=False):
+        subdirectories.sort()
+        for name in sorted(names):
+            path = Path(directory) / name
+            status = path.lstat()
+            if not stat.S_ISREG(status.st_mode):
+                skipped += 1  # links, sockets and devices are not evidence files here
+                continue
+            files.append((path.relative_to(source).as_posix(), path))
+            if len(files) > max_files:
+                raise ValueError("Evidence file count exceeds limit")
+    return files, skipped
+
+
+def attach(case: Path, path_text: str, limits: dict) -> dict:
+    """Use a file or folder that already exists on SIFT as read-only evidence, without copying.
+
+    Every regular file is hashed once. Reopening checks size and modification time, so a
+    changed source is refused instead of silently invalidating earlier citations.
+    """
+    source = Path(path_text)
+    if not source.is_absolute() or ".." in source.parts or source == Path("/"):
+        raise ValueError("Evidence path must be absolute without traversal")
+    try:
+        status = source.lstat()
+    except OSError as exc:
+        raise ValueError("Evidence path is unavailable") from exc
+    if stat.S_ISLNK(status.st_mode) or not (
+        stat.S_ISREG(status.st_mode) or stat.S_ISDIR(status.st_mode)
+    ):
+        raise ValueError("Evidence path must be a regular file or a directory, not a link")
+    resolved = source.resolve()
+    if resolved == case.parent or case.parent in resolved.parents:
+        raise ValueError("Evidence must live outside the Forenbot working root")
+    if (case / "evidence").exists() or (case / "archive.zip").exists():
+        raise ValueError("Workspace already holds archive evidence")
+    files, skipped = _attach_files(source, limits["max_files"])
+    manifest_path = case / "manifest.json"
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text())
+        if manifest.get("source") != str(source):
+            raise ValueError("Workspace belongs to different evidence")
+        recorded = {item["path"]: item for item in manifest["files"]}
+        if set(recorded) != {name for name, _ in files}:
+            raise ValueError("Evidence inventory changed since it was hashed")
+        for name, path in files:
+            current = path.stat()
+            item = recorded[name]
+            if current.st_size != item["size"] or current.st_mtime_ns != item["mtime_ns"]:
+                raise ValueError(f"Evidence file changed since it was hashed: {name}")
+        return manifest
+    entries = []
+    for name, path in files:
+        before = path.stat()
+        digest = sha256(path)
+        after = path.stat()
+        if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+            raise ValueError(f"Evidence file changed while hashing: {name}")
+        entries.append(
+            {"path": name, "size": after.st_size, "sha256": digest, "mtime_ns": after.st_mtime_ns}
+        )
+    listing = json.dumps([[e["path"], e["sha256"]] for e in entries]).encode()
+    digest = hashlib.sha256(listing).hexdigest()
+    manifest = {
+        "source": str(source),
+        "kind": "file" if source.is_file() else "directory",
+        "archive_sha256": digest,
+        "skipped_non_regular": skipped,
+        "files": entries,
+    }
+    marker = case / "source.json"
+    marker.write_text(json.dumps({"path": str(source)}))
+    marker.chmod(0o400)
+    temporary = case / "manifest.tmp"
+    temporary.write_text(json.dumps(manifest))
+    temporary.chmod(0o400)
+    temporary.rename(manifest_path)
+    return manifest

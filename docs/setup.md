@@ -17,10 +17,13 @@ the investigator the expected answer form.
 ```bash
 uv run forenbot doctor
 uv run forenbot solve --lab-info ./lab-info.json \
-  --evidence ./BYOVD-Hive0163.zip
+  --evidence ./evidence.zip
 # Use this instead when the ZIP is already on SIFT:
 uv run forenbot solve --lab-info ./lab-info.json \
-  --remote-evidence /cases/BYOVD-Hive0163/BYOVD-Hive0163.zip
+  --remote-evidence /cases/case01/evidence.zip
+# Or use a disk image, memory image or folder on SIFT in place (read-only, hashed, not copied):
+uv run forenbot solve --lab-info ./lab-info.json \
+  --evidence-path /cases/case01/disk.E01
 uv run forenbot answers RUN_ID
 uv run forenbot answers RUN_ID --json
 uv run forenbot trace RUN_ID --limit 100

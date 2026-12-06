@@ -64,7 +64,8 @@ SKILL_NAMES = (
 ADAPTER = """
 Forenbot tool mapping for the skills below. The skills are generic; in this run:
 - Evidence root is /evidence (read-only), working directory is /work, and prior
-  command outputs are at /previous/<command_id>.
+  command outputs are at /previous/<command_id>. The evidence may be an extracted
+  archive or a disk image, memory image or folder used in place; check inventory.
 - "Run a command" means analyze (installed CLI) or python (your own script) in the
   SIFT sandbox; "decompile" is the decompile tool (Ghidra). Check sift_tools for the
   installed parsers and reverse-engineering tools before planning around one; when a

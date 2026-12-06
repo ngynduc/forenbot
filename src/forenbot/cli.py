@@ -147,6 +147,13 @@ def solve(
         str | None,
         typer.Option(help="Absolute evidence ZIP path already present on SIFT"),
     ] = None,
+    evidence_path: Annotated[
+        str | None,
+        typer.Option(
+            help="Absolute SIFT path of a disk image, memory image or evidence folder, used "
+            "in place (read-only, hashed, not copied)"
+        ),
+    ] = None,
     forenotes: Annotated[
         bool,
         typer.Option("--forenotes/--no-forenotes", help="Synchronize investigation records"),
@@ -163,14 +170,19 @@ def solve(
         else:
             config.validate_local_required()
         load_lab_info(lab_info)
-        if bool(evidence) == bool(remote_evidence):
-            raise ForenbotError("Provide exactly one of --evidence or --remote-evidence")
-        if remote_evidence:
-            parts = Path(remote_evidence).parts
-            if not remote_evidence.startswith("/") or ".." in parts or remote_evidence == "/":
-                raise ForenbotError(
-                    "--remote-evidence must be an absolute SIFT path without traversal"
-                )
+        if sum(map(bool, (evidence, remote_evidence, evidence_path))) != 1:
+            raise ForenbotError(
+                "Provide exactly one of --evidence, --remote-evidence or --evidence-path"
+            )
+        for option, remote in (
+            ("--remote-evidence", remote_evidence),
+            ("--evidence-path", evidence_path),
+        ):
+            unsafe = remote and (
+                not remote.startswith("/") or ".." in Path(remote).parts or remote == "/"
+            )
+            if unsafe:
+                raise ForenbotError(f"{option} must be an absolute SIFT path without traversal")
     except ForenbotError as exc:
         fail(exc)
     store = Store(config.data_dir)
@@ -185,6 +197,7 @@ def solve(
             "lab_info": str(lab_info),
             **({"evidence": str(evidence)} if evidence else {}),
             **({"remote_evidence": remote_evidence} if remote_evidence else {}),
+            **({"evidence_path": evidence_path} if evidence_path else {}),
         }
     )
     execute(config, store, run_id)

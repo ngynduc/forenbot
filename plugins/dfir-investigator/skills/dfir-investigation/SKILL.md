@@ -30,7 +30,9 @@ them instead of a local shell: `sift_check`, then `open_evidence` for a
 `workspace_id`, then `inventory`, `run_command`, `run_python`, `decompile` and
 `search_output`. They execute on a SIFT workstation in a network-less sandbox
 with read-only evidence at `/evidence` and a working directory at `/work`, and
-they keep every output for citation. Check each citation with `verify_citation`
+they keep every output for citation. Open a disk image, memory image or
+evidence folder that is already on SIFT with `open_evidence(path=...)`: it is
+used in place, never copied. Check each citation with `verify_citation`
 before recording it. Without those tools, use whatever command execution the
 harness provides and follow the same rules by hand.
 
@@ -81,6 +83,26 @@ When a case-management MCP server such as Forenotes is connected, follow the
 `forenotes-casebook` skill to persist records there. Otherwise keep a local
 `casebook.md` in the working directory with sections for observations,
 hypotheses, timeline, entities and open gaps.
+
+## Working from a disk image
+
+Analyse the image directly rather than mounting it (mounting needs privileges
+the sandbox does not have, and can alter a dirty filesystem):
+
+1. `img_stat` / `ewfinfo` for format and acquisition hashes; `ewfverify` when
+   the acquisition hash matters. The Sleuth Kit reads E01, raw and split raw.
+2. `mmls` for partitions; note each start sector (the offset for `-o`).
+3. `fls -r -p -o <offset>` to list files with inodes (`-d` deleted only);
+   `ils`, `istat` for metadata.
+4. Extract only what you need into the working directory: `icat -o <offset>
+   <image> <inode> > /work/<name>`, or `tsk_recover -e -o <offset> <image>
+   /work/<dir>` for a whole volume. Hash each extracted file and keep a table
+   of image path, offset, inode, original path and SHA-256.
+5. Parse the extracted copies. Cite the image as the artifact, with partition
+   offset, inode and original path as the location, plus the command that
+   extracted or parsed it.
+
+Memory images are read in place by Volatility; PCAPs by tshark or Zeek.
 
 ## Time
 

@@ -134,7 +134,9 @@ class Controller:
         versions = self.sift.preflight(self.store.run_dir(self.run_id))
         self.store.add(self.run_id, "preflight", versions)
         self.progress("Checking archive transfer, extraction, and evidence hashes")
-        if data.get("remote_evidence"):
+        if data.get("evidence_path"):
+            self.manifest = self.sift.attach(self.store, self.run_id, data["evidence_path"])
+        elif data.get("remote_evidence"):
             self.manifest = self.sift.prepare_remote(
                 self.store, self.run_id, data["remote_evidence"]
             )
@@ -194,12 +196,26 @@ class Controller:
             },
         )
         self.remote_run_id = started["id"]
-        source = data.get("remote_evidence") or data.get("evidence") or "evidence.zip"
+        source = (
+            data.get("evidence_path")
+            or data.get("remote_evidence")
+            or data.get("evidence")
+            or "evidence.zip"
+        )
+        attached = bool(data.get("evidence_path"))
         archive_payload = {
             "runId": self.remote_run_id,
-            "evidenceType": "archive",
+            "evidenceType": (
+                ("disk_image" if self.manifest.get("kind") == "file" else "evidence_folder")
+                if attached
+                else "archive"
+            ),
             "title": Path(source).name,
-            "sourceLocator": f"sift:{self.settings.sift_root}/{self.run_id}/archive.zip",
+            "sourceLocator": (
+                f"sift:{source}"
+                if attached
+                else f"sift:{self.settings.sift_root}/{self.run_id}/archive.zip"
+            ),
             "hashes": {"sha256": self.manifest["archive_sha256"]},
             "sizeBytes": data.get("archive_size", 0),
             "metadata": {"localRunId": self.run_id, "fileCount": len(self.manifest["files"])},

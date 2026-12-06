@@ -103,15 +103,25 @@ plugins/dfir-investigator/scripts/print-prompt.sh > dfir-investigator.md
    the agent to run `sift_check`; it reports the sandbox checks and the
    installed parser families.
 
-Evidence is opened as a ZIP archive, either from your machine (uploaded) or
-already on SIFT. `forenbot mcp` serves one harness at a time per data
+`open_evidence` takes one of:
+
+- `path`: a disk image (E01, raw, split raw), memory image, PCAP or evidence
+  folder already on SIFT. It is used in place: mounted read-only at
+  `/evidence`, every file hashed once, nothing copied. Reopening checks size
+  and modification time and refuses a changed source. Files are extracted from
+  an image into `/work` with The Sleuth Kit (`fls`, `icat`, `tsk_recover`).
+  Hashing a large image takes a while (up to `FORENBOT_ATTACH_TIMEOUT`
+  seconds, six hours by default); the SSH user needs read access to it.
+- `remote_archive`: a ZIP on SIFT, copied into the workspace and extracted.
+- `archive`: a ZIP on your machine, uploaded and extracted.
+ `forenbot mcp` serves one harness at a time per data
 directory, and it does not run alongside `forenbot solve` on the same data
 directory.
 
 | Tool | Purpose |
 | --- | --- |
 | `sift_check` | Connect, verify sandbox isolation, list parsers. |
-| `open_evidence` | Stage, extract and hash an archive; returns `workspace_id`. |
+| `open_evidence` | Open a disk image, memory image or folder in place, or extract a ZIP; returns `workspace_id`. |
 | `list_workspaces` | Workspaces opened earlier. |
 | `inventory` | Evidence paths, sizes, SHA-256. |
 | `run_command` / `run_python` | Sandboxed analysis; returns `command_id` and bounded excerpts. |

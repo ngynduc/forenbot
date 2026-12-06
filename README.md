@@ -28,10 +28,12 @@ chmod 600 .env
 cp examples/lab-info.example.json lab-info.json
 # Paste the complete scenario and questions into lab-info.json.
 uv run forenbot doctor
-uv run forenbot solve --lab-info ./lab-info.json --evidence ./BYOVD-Hive0163.zip
+uv run forenbot solve --lab-info ./lab-info.json --evidence ./evidence.zip
 # Or use an archive that is already on SIFT:
 uv run forenbot solve --lab-info ./lab-info.json \
-  --remote-evidence /cases/BYOVD-Hive0163/BYOVD-Hive0163.zip
+  --remote-evidence /cases/case01/evidence.zip
+# Or a disk image, memory image or folder on SIFT, used in place (read-only, not copied):
+uv run forenbot solve --lab-info ./lab-info.json --evidence-path /cases/host01/disk.E01
 uv run forenbot status
 uv run forenbot trace RUN_ID --limit 100
 uv run forenbot answers RUN_ID

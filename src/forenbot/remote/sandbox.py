@@ -64,9 +64,21 @@ def sandbox_argv(evidence: Path, output: Path, previous: Path | None = None) -> 
         "/dev",
         "--tmpfs",
         "/tmp",
-        "--ro-bind",
-        str(evidence),
-        "/evidence",
+    ]
+    # A single attached file (for example a disk image) appears as /evidence/<name>.
+    if evidence.is_file():
+        args += [
+            "--tmpfs",
+            "/evidence",
+            "--ro-bind",
+            str(evidence),
+            f"/evidence/{evidence.name}",
+            "--remount-ro",
+            "/evidence",
+        ]
+    else:
+        args += ["--ro-bind", str(evidence), "/evidence"]
+    args += [
         "--bind",
         str(output),
         "/work",

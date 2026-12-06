@@ -38,6 +38,14 @@ def server(config, store, tmp_path, monkeypatch):
         stderr.write_text("")
         return 0
 
+    def attach(store_, run_id, path):
+        calls.append(("attach", path))
+        image = {**MANIFEST["files"][0], "path": "host.E01"}
+        manifest = {**MANIFEST, "kind": "file", "files": [image]}
+        store_.artifact(run_id, "manifest.json", json.dumps(manifest))
+        return manifest
+
+    monkeypatch.setattr(sift, "attach", attach)
     monkeypatch.setattr(sift, "preflight", preflight)
     monkeypatch.setattr(sift, "prepare", prepare)
     monkeypatch.setattr(sift, "_request", request)
@@ -115,6 +123,15 @@ def test_workspace_command_search_and_citation(server):
     assert listed["items"][0]["command_id"] == command_id
     workspaces = call(server, "list_workspaces")["structuredContent"]["items"]
     assert [item["workspace_id"] for item in workspaces] == [workspace]
+
+
+def test_disk_image_is_opened_in_place(server):
+    opened = call(server, "open_evidence", path="/cases/host.E01")["structuredContent"]
+    assert opened["mode"] == "in place"
+    assert ("attach", "/cases/host.E01") in server.calls
+    assert opened["first_files"][0]["path"] == "host.E01"
+    relative = call(server, "open_evidence", path="cases/host.E01")
+    assert relative["isError"] and "absolute" in relative["content"][0]["text"]
 
 
 def test_rejects_bad_arguments_and_foreign_runs(server, run_id):
