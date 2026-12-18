@@ -52,7 +52,10 @@ SCHEMAS = [
     schema(
         "create_observation",
         ["runId", "title", "description", "evidenceIds", "idempotencyKey"],
-        {"evidenceIds": {"type": "array", "minItems": 1, "items": {"type": "string"}}},
+        {
+            "evidenceIds": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+            "observedAt": {"type": "string"},
+        },
     ),
     schema(
         "create_hypothesis", ["runId", "title", "description", "observationIds", "idempotencyKey"]

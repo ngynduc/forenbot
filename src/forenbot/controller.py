@@ -14,6 +14,7 @@ from forenbot.model import SYSTEM, Model, investigation_skills
 from forenbot.render import observation_text
 from forenbot.sift import Sift
 from forenbot.store import Store, encode, now
+from forenbot.timeline import utc
 
 
 class Controller:
@@ -296,6 +297,7 @@ class Controller:
                 },
             )
             evidence_ids.append(result["id"])
+        observed = utc(data.get("event_time") or "")
         result = self.outbox.write(
             "observation:" + record_id,
             "create_observation",
@@ -304,6 +306,8 @@ class Controller:
                 "title": data["title"],
                 "description": observation_text(data),
                 "evidenceIds": sorted(set(evidence_ids)),
+                # Forenotes dates a confirmed finding's timeline event from its observations.
+                **({"observedAt": observed} if observed else {}),
                 **({"incidentId": self.incident_id} if self.incident_id else {}),
             },
         )

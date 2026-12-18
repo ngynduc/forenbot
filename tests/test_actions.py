@@ -83,6 +83,27 @@ def test_observation_has_complete_provenance_in_forenotes(ready):
         assert expected in observation["description"]
 
 
+def test_observation_event_time_reaches_forenotes_as_observed_at(ready):
+    controller, actions, server = ready
+    first = controller.store.record(controller.run_id, support(actions), "observation")["data"]
+    dated = {k: v for k, v in first.items() if k != "remote_id"} | {
+        "title": "Dated driver service",
+        "event_time": "2026-03-01 08:15:00",
+    }
+    controller.sync_observation(controller.store.add(controller.run_id, "observation", dated))
+    observation = [a for name, a, _ in server.writes.values() if name == "create_observation"][-1]
+    # Forenotes dates the confirmed finding's timeline event from this, not the confirmation time.
+    assert observation["title"] == "Dated driver service"
+    assert observation["observedAt"] == "2026-03-01T08:15:00.000Z"
+
+
+def test_observation_without_event_time_sends_no_observed_at(ready):
+    _, actions, server = ready
+    support(actions)
+    observation = [a for name, a, _ in server.writes.values() if name == "create_observation"][-1]
+    assert "observedAt" not in observation
+
+
 def test_observation_accepts_absolute_evidence_path_and_stores_manifest_path(ready):
     controller, actions, _ = ready
     command = call(actions, "analyze", {"command": "cat /evidence/events.txt"})

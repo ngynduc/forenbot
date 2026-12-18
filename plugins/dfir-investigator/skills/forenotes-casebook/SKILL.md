@@ -33,7 +33,9 @@ duplicate.
    source locator (path on the analysis host), SHA-256 and size.
 3. `create_observation` for each verified fact, citing at least one evidence
    ID. In the text: the fact first, then *Method:* (tool, field, record ID or
-   offset, command) and the verbatim excerpt, then *Uncertainty:*.
+   offset, command) and the verbatim excerpt, then *Uncertainty:*. Set
+   `observedAt` to the UTC time of the activity as the cited excerpt shows it
+   (never the time you found it); omit it for facts without a time.
 4. `create_hypothesis` for an inference, citing the observations that support
    it and saying how to confirm or refute it.
 5. `add_timeline_event` for a dated event, using the timestamp shown in the
@@ -46,8 +48,10 @@ duplicate.
 7. `create_task` for a gap worth handing to another investigator: what is
    missing, what was covered, the next source to try.
 8. `create_draft_finding` once observations answer a question: conclusion
-   first, then reasoning, with `severity` and `confidence`. Findings stay
-   drafts; a human confirms them.
+   first, then reasoning, with `severity` and `confidence`, and `occurredAt`
+   when the evidence dates the activity. Forenotes dates the finding's timeline
+   event from `occurredAt`, else from its observations' `observedAt`. Findings
+   stay drafts; a human confirms them.
 9. `complete_investigation_run` when you stop, with a summary of answers,
    open gaps and failed approaches.
 

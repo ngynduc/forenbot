@@ -1,6 +1,8 @@
 # Architecture
 
-`cli` validates configuration and renders progress. `controller` owns the single
+`cli` validates configuration and renders progress. `triage` builds lab info from
+the standard incident-scoping questions and open Forenotes tasks, so an incident
+without a question list runs through the same controller as a lab. `controller` owns the single
 model-tool loop and checkpoints. `store` persists runs, questions, candidates,
 proposals, commands, observations, local notes, and the Forenotes outbox
 in SQLite.
