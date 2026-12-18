@@ -17,7 +17,8 @@ from forenbot.mcp import McpClient, TemporaryMcpError
 from forenbot.model import Model
 from forenbot.sift import Sift
 from forenbot.store import Store, encode
-from forenbot.timeline import apply_plan, build_plan
+from forenbot.timeline import apply_plan, build_plan, pages
+from forenbot.triage import TRIAGE_QUESTIONS, triage_lab
 
 app = typer.Typer(
     no_args_is_help=True,
@@ -170,21 +171,39 @@ def solve(
         else:
             config.validate_local_required()
         load_lab_info(lab_info)
-        if sum(map(bool, (evidence, remote_evidence, evidence_path))) != 1:
-            raise ForenbotError(
-                "Provide exactly one of --evidence, --remote-evidence or --evidence-path"
-            )
-        for option, remote in (
-            ("--remote-evidence", remote_evidence),
-            ("--evidence-path", evidence_path),
-        ):
-            unsafe = remote and (
-                not remote.startswith("/") or ".." in Path(remote).parts or remote == "/"
-            )
-            if unsafe:
-                raise ForenbotError(f"{option} must be an absolute SIFT path without traversal")
+        validate_evidence_options(evidence, remote_evidence, evidence_path)
     except ForenbotError as exc:
         fail(exc)
+    start_run(config, lab_info, evidence, remote_evidence, evidence_path, forenotes, verbose)
+
+
+def validate_evidence_options(
+    evidence: Path | None, remote_evidence: str | None, evidence_path: str | None
+) -> None:
+    if sum(map(bool, (evidence, remote_evidence, evidence_path))) != 1:
+        raise ForenbotError(
+            "Provide exactly one of --evidence, --remote-evidence or --evidence-path"
+        )
+    for option, remote in (
+        ("--remote-evidence", remote_evidence),
+        ("--evidence-path", evidence_path),
+    ):
+        unsafe = remote and (
+            not remote.startswith("/") or ".." in Path(remote).parts or remote == "/"
+        )
+        if unsafe:
+            raise ForenbotError(f"{option} must be an absolute SIFT path without traversal")
+
+
+def start_run(
+    config: Settings,
+    lab_info: Path,
+    evidence: Path | None,
+    remote_evidence: str | None,
+    evidence_path: str | None,
+    forenotes: bool,
+    verbose: bool,
+) -> None:
     store = Store(config.data_dir)
     run_id = store.create_run(
         {
@@ -201,6 +220,98 @@ def solve(
         }
     )
     execute(config, store, run_id)
+
+
+@app.command()
+def triage(
+    alert: Annotated[
+        str,
+        typer.Option(help="The alert, report or lead that started the incident (free text)"),
+    ] = "",
+    alert_file: Annotated[
+        Path | None,
+        typer.Option(
+            exists=True, dir_okay=False, resolve_path=True, help="Read the alert from a file"
+        ),
+    ] = None,
+    title: Annotated[str, typer.Option(help="Short incident name")] = "Incident triage",
+    question: Annotated[
+        list[str] | None,
+        typer.Option(
+            help="Only these scoping questions (repeatable): "
+            + ", ".join(q[0] for q in TRIAGE_QUESTIONS)
+        ),
+    ] = None,
+    open_tasks: Annotated[
+        bool,
+        typer.Option(
+            "--open-tasks/--no-open-tasks",
+            help="Add the incident's open Forenotes tasks as questions (needs --forenotes "
+            "and an incident)",
+        ),
+    ] = True,
+    evidence: Annotated[
+        Path | None,
+        typer.Option(exists=True, dir_okay=False, resolve_path=True, help="Local evidence ZIP"),
+    ] = None,
+    remote_evidence: Annotated[
+        str | None,
+        typer.Option(help="Absolute evidence ZIP path already present on SIFT"),
+    ] = None,
+    evidence_path: Annotated[
+        str | None,
+        typer.Option(
+            help="Absolute SIFT path of a disk image, memory image or evidence folder, used "
+            "in place (read-only, hashed, not copied)"
+        ),
+    ] = None,
+    forenotes: Annotated[
+        bool,
+        typer.Option("--forenotes/--no-forenotes", help="Synchronize investigation records"),
+    ] = True,
+    verbose: Annotated[
+        bool, typer.Option("--verbose/--quiet", help="Show bounded agent and tool details")
+    ] = True,
+):
+    """Scope an incident with no question list: standard IR scoping questions plus open tasks."""
+    config = settings()
+    try:
+        if forenotes:
+            config.validate_solve_required()
+        else:
+            config.validate_local_required()
+        validate_evidence_options(evidence, remote_evidence, evidence_path)
+        scenario = alert_file.read_text(encoding="utf-8") if alert_file else alert
+        tasks = open_forenotes_tasks(config) if forenotes and open_tasks else []
+        try:
+            lab = triage_lab(title, scenario, tasks, question or None)
+        except ValueError as exc:
+            raise ForenbotError(str(exc)) from None
+        config.data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        directory = config.data_dir / "triage"
+        directory.mkdir(exist_ok=True, mode=0o700)
+        lab_path = directory / f"triage-{os.urandom(4).hex()}.json"
+        lab_path.write_text(lab.model_dump_json(indent=2), encoding="utf-8")
+        console.print(f"Triage questions: {len(lab.questions)} ({len(tasks)} from open tasks)")
+    except (ForenbotError, TemporaryMcpError, OSError, UnicodeError) as exc:
+        fail(exc)
+    start_run(config, lab_path, evidence, remote_evidence, evidence_path, forenotes, verbose)
+
+
+def open_forenotes_tasks(config: Settings) -> list[dict]:
+    """Open tasks of the configured incident; none when no incident is selected."""
+    if not config.incident_id:
+        return []
+    mcp = McpClient(config.forenotes_url, config.forenotes_token.get_secret_value())
+    try:
+        mcp.discover()
+        if "get_tasks" not in mcp.tools:
+            return []
+        case = mcp.select_case(config.case_name, config.case_id)
+        rows = pages(mcp, "get_tasks", {"caseId": case["id"], "incidentId": config.incident_id})
+        return [row for row in rows if row.get("status") not in {"done", "blocked"}]
+    finally:
+        mcp.close()
 
 
 @app.command()

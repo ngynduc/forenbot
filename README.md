@@ -40,6 +40,25 @@ uv run forenbot answers RUN_ID
 uv run forenbot answers RUN_ID --json
 ```
 
+### Triage an incident without a question list
+
+A lab supplies questions; a real incident starts from an alert. `triage` asks the
+standard scoping questions (scope, initial access, execution, persistence,
+credentials, lateral movement, command and control, data impact, activity
+window, what is still active, indicators to block) plus the incident's open
+Forenotes tasks, and runs them through the same evidence-backed loop:
+
+```bash
+uv run forenbot triage --alert "EDR: ransomware note on FS-01 at 03:12 UTC" \
+  --evidence-path /cases/fs01/disk.E01
+# Only some questions, alert from a file, no Forenotes sync:
+uv run forenbot triage --alert-file ./alert.txt --question initial-access \
+  --question persistence --remote-evidence /cases/fs01/triage.zip --no-forenotes
+```
+
+A question the evidence cannot answer is answered "none found", citing what was
+searched, so `answers.json` doubles as a gap list.
+
 Forenbot never submits answers. `solve` starts a Forenotes investigation and
 synchronizes supported observations and notes to the configured case/incident;
 pass `--no-forenotes` for an entirely local run. Live assistant messages, tool
@@ -78,7 +97,10 @@ See [setup](docs/setup.md), [architecture](docs/architecture.md), and
 
 ## Timeline correction
 
-Forenotes dates a confirmed finding's timeline event with the confirmation time.
-After confirming findings, run `forenbot sync-timeline <run_id>`, review the
+Forenotes 0.2.8 and later date a confirmed finding's timeline event from the
+finding's activity time or its observations' `observedAt`, which Forenbot sends
+from each observation's cited event time. Events with no such time are marked
+*unverified*. For those, and for runs synced to older Forenotes versions (which
+use the confirmation time), run `forenbot sync-timeline <run_id>`, review the
 printed times (edit `eventTime` in the plan file if wrong), then repeat with
 `--apply`. It sets the event time and Raw Evidence Ref from the cited evidence.
